@@ -28,6 +28,7 @@ export type SecurityNotice = {
 type SessionClient = Pick<FrontendClient, "setSession">;
 type HydrationClient = Pick<
   FrontendClient,
+  | "setSession"
   | "verifyMfa"
   | "createWebAuthnAssertion"
   | "getProjects"
