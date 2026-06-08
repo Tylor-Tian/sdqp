@@ -355,7 +355,17 @@ impl AuditForwarder for KafkaAuditForwarder {
             .build()
             .await
             .map_err(|error| AuditForwardError::Request(error.to_string()))?;
-        if let Ok(controller) = client.controller_client() {
+        // Only create the topic when it is missing; calling create_topic on an
+        // existing topic makes the broker return TopicAlreadyExists, which
+        // rskafka logs at ERROR even though it is harmless.
+        let topic_exists = client
+            .list_topics()
+            .await
+            .map(|topics| topics.iter().any(|topic| topic.name == self.config.topic))
+            .unwrap_or(false);
+        if !topic_exists
+            && let Ok(controller) = client.controller_client()
+        {
             let _ = controller
                 .create_topic(&self.config.topic, 1, 1, 5_000)
                 .await;

@@ -139,6 +139,38 @@ tests/       cross-cutting fixtures / integration / e2e / performance
 - Node.js 20+ (for the frontend)
 - Docker Desktop (for the infrastructure / Hive / prod-sim compose stacks)
 
+### Local development quickstart
+
+A fresh clone runs against the Docker infra stack with **no manual config or SQL
+edits**. Each long-running process needs its **own terminal**.
+
+1. **Start Docker Desktop**, then bring up the infrastructure:
+   ```bash
+   docker compose -f docker-compose.infra.yml up -d   # Postgres, ClickHouse, Redpanda/Kafka, MinIO, …
+   ```
+   The compose file publishes host ports with a `1` offset (Postgres `15432`,
+   ClickHouse `18123`/`19000`, Kafka `19092`, MinIO `19002`) to avoid clashing
+   with anything already listening locally. The default dev config
+   ([`configs/dev/app.toml`](configs/dev/app.toml), loaded automatically when
+   `SDQP_ENVIRONMENT` is unset) already points at these offset ports.
+2. **Run the API** (a new terminal). Schema migrations run automatically on
+   startup — there is no separate migrate step for local dev:
+   ```bash
+   cargo run -p sdqp-api --bin sdqp-api   # http://127.0.0.1:8080
+   ```
+3. **Run the worker** (a new terminal):
+   ```bash
+   cargo run -p sdqp-worker
+   ```
+4. **Run the frontend** (a new terminal):
+   ```bash
+   cd apps/sdqp-frontend && npm install && npm run dev
+   ```
+5. Open **http://localhost:4173**.
+
+> The API/worker read configuration from `configs/*.toml` (not from `.env`), so
+> credentials are user `sdqp` / password `sdqp` / database `sdqp` out of the box.
+
 ### Configuration
 ```bash
 cp .env.example .env

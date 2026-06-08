@@ -386,6 +386,24 @@ fn postgres_migrator() -> Migrator {
                 false,
             ),
             Migration::new(
+                20260404150000,
+                Cow::Borrowed("wave2_hr_approver_routing_profiles"),
+                MigrationType::ReversibleUp,
+                Cow::Borrowed(include_str!(
+                    "../../../db/postgres/migrations/20260404150000_wave2_hr_approver_routing_profiles.up.sql"
+                )),
+                false,
+            ),
+            Migration::new(
+                20260405103000,
+                Cow::Borrowed("notification_delivery_contracts"),
+                MigrationType::ReversibleUp,
+                Cow::Borrowed(include_str!(
+                    "../../../db/postgres/migrations/20260405103000_notification_delivery_contracts.up.sql"
+                )),
+                false,
+            ),
+            Migration::new(
                 20260418110000,
                 Cow::Borrowed("stage11_audit_runtime"),
                 MigrationType::ReversibleUp,

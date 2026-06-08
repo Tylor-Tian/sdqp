@@ -229,8 +229,14 @@ describe("authWorkspaceController", () => {
     };
     const client: Pick<
       FrontendClient,
-      "verifyMfa" | "getProjects" | "getPermissionGrants" | "getUebaAlerts" | "getUebaBaselines"
+      | "setSession"
+      | "verifyMfa"
+      | "getProjects"
+      | "getPermissionGrants"
+      | "getUebaAlerts"
+      | "getUebaBaselines"
     > = {
+      setSession: vi.fn(),
       verifyMfa: vi.fn().mockResolvedValue(session),
       getProjects: vi.fn().mockResolvedValue({
         projects: [
@@ -348,6 +354,7 @@ describe("authWorkspaceController", () => {
     };
     const client: Pick<
       FrontendClient,
+      | "setSession"
       | "verifyMfa"
       | "createWebAuthnAssertion"
       | "getProjects"
@@ -355,6 +362,7 @@ describe("authWorkspaceController", () => {
       | "getUebaAlerts"
       | "getUebaBaselines"
     > = {
+      setSession: vi.fn(),
       verifyMfa: vi.fn().mockResolvedValue(session),
       createWebAuthnAssertion: vi.fn().mockResolvedValue(webauthnAssertion),
       getProjects: vi.fn().mockResolvedValue({

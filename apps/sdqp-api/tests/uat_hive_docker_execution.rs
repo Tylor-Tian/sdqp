@@ -93,6 +93,7 @@ fn mfa_registry(settings: &AppSettings) -> MfaProviderRegistry {
             challenge_ttl_secs: settings.security.mfa_challenge_ttl_secs,
             require_user_verification: settings.security.webauthn_require_user_verification,
         },
+        dev_accept_static_code: settings.security.mfa_allow_dev_bypass,
     })
 }
 

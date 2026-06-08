@@ -114,7 +114,7 @@ max_attempts = 3
 manual_intervention_after_attempts = 3
 
 [observability]
-log_filter = "info,sdqp_api=info,sdqp_worker=info"
+log_filter = "info,sdqp_api=info,sdqp_worker=info,rskafka=warn"
 metrics_path = "/metrics"
 request_id_header = "x-request-id"
 span_id_header = "x-sdqp-span-id"
