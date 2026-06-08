@@ -438,7 +438,15 @@ export function useConsoleAppModel({
     return () => {
       subscription.close();
     };
-  }, [applyTaskUpdate, client, handlePollingError, pollIntervalMs, task?.task_id]);
+    // applyTaskUpdate / handlePollingError are useEffectEvent handlers: they are
+    // intentionally non-reactive and must NOT be dependencies (React rule). When
+    // they were listed here the effect tore down and re-subscribed on renders,
+    // closing the task WebSocket while it was still CONNECTING and reopening a
+    // new one — a churn that surfaced as "WebSocket is closed before the
+    // connection is established" and eventually "Insufficient resources". The
+    // subscription should only be rebuilt when the client or the task changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, pollIntervalMs, task?.task_id]);
 
   async function finishMfa() {
     if (!challenge) {

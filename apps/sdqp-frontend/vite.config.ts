@@ -6,6 +6,13 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     port: 4173,
+    // frame-ancestors only takes effect as an HTTP response header (browsers
+    // ignore it inside a <meta> CSP), so deliver the anti-clickjacking directive
+    // here instead of in index.html. Production hosting should send the same
+    // header. The other CSP directives stay in index.html where they do work.
+    headers: {
+      "Content-Security-Policy": "frame-ancestors 'none'"
+    },
     proxy: {
       "/auth": "http://127.0.0.1:8080",
       // ws: true forwards the WebSocket upgrade for task progress streaming
@@ -14,6 +21,11 @@ export default defineConfig({
       "/v1": { target: "http://127.0.0.1:8080", ws: true },
       "/healthz": "http://127.0.0.1:8080",
       "/readyz": "http://127.0.0.1:8080"
+    }
+  },
+  preview: {
+    headers: {
+      "Content-Security-Policy": "frame-ancestors 'none'"
     }
   },
   test: {
