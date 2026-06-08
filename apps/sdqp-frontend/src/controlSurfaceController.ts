@@ -31,6 +31,7 @@ async function createWebAuthnAssertion(
   return client.createWebAuthnAssertion(request);
 }
 type ApprovalClient = Pick<FrontendClient, "getApprovalTasks" | "submitApprovalAction">;
+export type ApprovalAction = "approve" | "reject" | "delegate";
 
 export async function startLoginCommand({
   client,
@@ -119,8 +120,8 @@ export async function evaluateDevicePostureCommand({
   const result = await client.reportDevicePosture({
     refreshToken,
     profile: "legacy",
-    ipDrift: true,
-    queryBurst: 8
+    ipDrift: false,
+    queryBurst: 0
   });
   const riskResult = {
     required: result.step_up_required,
@@ -150,15 +151,17 @@ export async function completeStepUpCommand({
   client,
   refreshToken,
   mfaCode,
-  challenge
+  challenge,
+  preferCodeProof = false
 }: {
   client: SecurityClient;
   refreshToken: string;
   mfaCode: string;
   challenge?: MfaChallengeDetails | null;
+  preferCodeProof?: boolean;
 }) {
   const session = await client.verifyStepUp(
-    challenge?.webauthnRequest
+    challenge?.webauthnRequest && !preferCodeProof
       ? {
           refreshToken,
           webauthnAssertion: await createWebAuthnAssertion(client, challenge.webauthnRequest)
@@ -194,12 +197,28 @@ export async function delegateApprovalCommand({
   client: Pick<ApprovalClient, "submitApprovalAction">;
   instanceId: string;
 }) {
+  return submitApprovalActionCommand({
+    client,
+    instanceId,
+    action: "delegate"
+  });
+}
+
+export async function submitApprovalActionCommand({
+  client,
+  instanceId,
+  action
+}: {
+  client: Pick<ApprovalClient, "submitApprovalAction">;
+  instanceId: string;
+  action: ApprovalAction;
+}) {
   const result = await client.submitApprovalAction({
     instanceId,
-    action: "delegate",
-    delegateTo: "delegate"
+    action,
+    delegateTo: action === "delegate" ? "delegate" : undefined
   });
   return {
-    approvalMessage: `Executed delegate -> ${result.status}`
+    approvalMessage: `Executed ${action} -> ${result.status}`
   };
 }

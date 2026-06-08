@@ -1,4 +1,9 @@
-use std::{collections::HashMap, str::FromStr, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    str::FromStr,
+    sync::Arc,
+};
 
 use axum::{
     Extension, Json,
@@ -8,7 +13,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Duration, Utc};
-use sdqp_audit::{ActionResult, ActionType, AuditContextFields, AuditEvent};
+use sdqp_audit::{ActionResult, ActionType, AuditCheckpoint, AuditContextFields, AuditEvent};
 use sdqp_contracts::proto::watermark as watermark_proto;
 use sdqp_core::RequestContext;
 use sdqp_evidence::{
@@ -651,7 +656,8 @@ pub async fn export_evidence_handler(
         }
     };
 
-    let audit_events = scoped_project_audit_events(&state, &request_context);
+    let audit_chain = full_audit_chain(&state);
+    let audit_events = scoped_project_audit_events(&audit_chain.events, &request_context);
     if audit_events.is_empty() {
         return json_error(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -702,7 +708,8 @@ pub async fn export_evidence_handler(
 
     let builder = match build_evidence_builder(&state) {
         Ok(builder) => builder,
-        Err(_) => {
+        Err(error) => {
+            tracing::error!(?error, "failed to initialize evidence providers");
             return json_error(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to initialize evidence providers",
@@ -727,19 +734,29 @@ pub async fn export_evidence_handler(
             metadata_manifest,
             watermark_payload,
             audit_events: audit_events.clone(),
+            audit_chain_events: audit_chain.events.clone(),
+            audit_chain_anchor: audit_chain.anchor_checkpoint.clone(),
             export_body,
         })
         .await
     {
         Ok(package) => package,
-        Err(_) => {
+        Err(error) => {
+            tracing::error!(?error, "failed to build evidence package");
             return json_error(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to build evidence package",
             );
         }
     };
-    let verification = builder.verify_package(&package, &audit_events).await;
+    let verification = builder
+        .verify_package_with_chain_and_anchor(
+            &package,
+            &audit_events,
+            &audit_chain.events,
+            audit_chain.anchor_checkpoint.as_ref(),
+        )
+        .await;
     let export_task = build_export_task_record(&request_context, &package, &verification);
 
     cache_export_task(&state, export_task.clone());
@@ -911,8 +928,16 @@ pub async fn refresh_export_anchor_handler(
         return json_error(StatusCode::BAD_GATEWAY, "failed to refresh anchor receipt");
     }
 
-    let audit_events = scoped_project_audit_events(&state, &request_context);
-    let verification = builder.verify_package(&package, &audit_events).await;
+    let audit_chain = full_audit_chain(&state);
+    let audit_events = scoped_project_audit_events(&audit_chain.events, &request_context);
+    let verification = builder
+        .verify_package_with_chain_and_anchor(
+            &package,
+            &audit_events,
+            &audit_chain.events,
+            audit_chain.anchor_checkpoint.as_ref(),
+        )
+        .await;
     let updated_task = synchronize_export_task_record(&existing_task, &package, &verification);
 
     cache_export_task(&state, updated_task.clone());
@@ -1239,17 +1264,137 @@ pub async fn download_export_handler(
 }
 
 fn scoped_project_audit_events(
-    state: &Arc<ApiState>,
+    events: &[AuditEvent],
     request_context: &RequestContext,
 ) -> Vec<AuditEvent> {
-    state.audit.lock().expect("audit").scoped_events(
-        request_context.tenant_id.as_str(),
-        request_context
-            .project_id
-            .as_ref()
-            .map(|project_id| project_id.as_str()),
-        true,
-    )
+    events
+        .iter()
+        .filter(|event| event.target.tenant_id == request_context.tenant_id.as_str())
+        .filter(|event| {
+            match request_context
+                .project_id
+                .as_ref()
+                .map(|value| value.as_str())
+            {
+                Some(project_id) => {
+                    event.target.project_id.as_deref() == Some(project_id)
+                        || event.target.project_id.is_none()
+                }
+                None => true,
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct AuditChainScope {
+    events: Vec<AuditEvent>,
+    anchor_checkpoint: Option<AuditCheckpoint>,
+}
+
+fn full_audit_chain(state: &Arc<ApiState>) -> AuditChainScope {
+    let audit = state.audit.lock().expect("audit");
+    let anchor_checkpoint = audit.anchor_checkpoint().cloned();
+    let start_hash = anchor_checkpoint
+        .as_ref()
+        .map(|checkpoint| checkpoint.last_event_hash.as_str())
+        .unwrap_or("GENESIS");
+    AuditChainScope {
+        events: canonical_audit_chain_events(audit.events(), start_hash),
+        anchor_checkpoint,
+    }
+}
+
+fn canonical_audit_chain_events(events: &[AuditEvent], start_hash: &str) -> Vec<AuditEvent> {
+    if events.is_empty() {
+        return Vec::new();
+    }
+
+    let mut events_by_prev_hash: HashMap<String, Vec<AuditEvent>> = HashMap::new();
+    for event in events {
+        events_by_prev_hash
+            .entry(event.prev_hash.clone())
+            .or_default()
+            .push(event.clone());
+    }
+    for candidates in events_by_prev_hash.values_mut() {
+        sort_audit_events_deterministically(candidates);
+    }
+
+    let mut memo = HashMap::new();
+    let mut ordered = Vec::new();
+    let mut current_hash = start_hash.to_string();
+    let mut visited_hashes = HashSet::new();
+    while let Some(candidates) = events_by_prev_hash.get(&current_hash) {
+        let mut candidates = candidates.clone();
+        candidates.sort_by_key(|event| {
+            (
+                Reverse(canonical_descendant_len(
+                    &event.event_hash,
+                    &events_by_prev_hash,
+                    &mut memo,
+                    &mut HashSet::new(),
+                )),
+                event.timestamp,
+                event.event_id.clone(),
+                event.event_hash.clone(),
+            )
+        });
+        let Some(event) = candidates.into_iter().next() else {
+            break;
+        };
+        if !event.verify_hash() || !visited_hashes.insert(event.event_hash.clone()) {
+            break;
+        }
+        current_hash = event.event_hash.clone();
+        ordered.push(event);
+    }
+    ordered
+}
+
+fn canonical_descendant_len(
+    event_hash: &str,
+    events_by_prev_hash: &HashMap<String, Vec<AuditEvent>>,
+    memo: &mut HashMap<String, usize>,
+    visiting: &mut HashSet<String>,
+) -> usize {
+    if let Some(length) = memo.get(event_hash) {
+        return *length;
+    }
+    if !visiting.insert(event_hash.to_string()) {
+        return 0;
+    }
+
+    let length = events_by_prev_hash
+        .get(event_hash)
+        .and_then(|candidates| {
+            candidates
+                .iter()
+                .map(|event| {
+                    1 + canonical_descendant_len(
+                        &event.event_hash,
+                        events_by_prev_hash,
+                        memo,
+                        visiting,
+                    )
+                })
+                .max()
+        })
+        .unwrap_or(0);
+    visiting.remove(event_hash);
+    memo.insert(event_hash.to_string(), length);
+    length
+}
+
+fn sort_audit_events_deterministically(events: &mut [AuditEvent]) {
+    events.sort_by_key(|event| {
+        (
+            event.timestamp,
+            event.event_id.clone(),
+            event.event_hash.clone(),
+        )
+    });
 }
 
 #[allow(clippy::result_large_err)]
@@ -2030,7 +2175,8 @@ mod tests {
     use super::{
         BatchScanDocumentRequest, EvidenceExportRequest, ExportDownloadAuthorizationRequest,
         WatermarkDetectRequest, WatermarkVerifyRequest, build_export_task_record,
-        export_task_response, resolve_content_format, resolve_request_bytes,
+        canonical_audit_chain_events, export_task_response, resolve_content_format,
+        resolve_request_bytes,
     };
 
     fn sample_metadata_manifest() -> EvidenceMetadataManifest {
@@ -2051,6 +2197,54 @@ mod tests {
                 columns: vec!["employee_id".into()],
             },
         }
+    }
+
+    #[test]
+    fn canonical_audit_chain_uses_longest_branch_when_history_has_forks() {
+        let first = test_audit_event(None, "first");
+        let short_branch = test_audit_event(Some(first.event_hash.clone()), "short");
+        let long_branch_first = test_audit_event(Some(first.event_hash.clone()), "long-1");
+        let long_branch_second =
+            test_audit_event(Some(long_branch_first.event_hash.clone()), "long-2");
+
+        let canonical = canonical_audit_chain_events(
+            &[
+                short_branch,
+                long_branch_second.clone(),
+                first.clone(),
+                long_branch_first.clone(),
+            ],
+            "GENESIS",
+        );
+
+        assert_eq!(
+            canonical
+                .iter()
+                .map(|event| event.context.as_str())
+                .collect::<Vec<_>>(),
+            vec!["first", "long-1", "long-2"]
+        );
+        assert!(sdqp_audit::verify_chain(&canonical));
+    }
+
+    fn test_audit_event(prev_hash: Option<String>, context: &str) -> sdqp_audit::AuditEvent {
+        sdqp_audit::AuditEvent::new(
+            sdqp_audit::ActorInfo {
+                user_id: "user-analyst".into(),
+                session_id: "session-a".into(),
+                ip_address: "127.0.0.1".into(),
+            },
+            sdqp_audit::ActionType::Query,
+            sdqp_audit::TargetRef {
+                tenant_id: "tenant-alpha".into(),
+                project_id: Some("project-alpha".into()),
+                resource_id: "snapshot-a".into(),
+            },
+            context,
+            sdqp_audit::ActionResult::Success,
+            None,
+            prev_hash,
+        )
     }
 
     #[test]
@@ -2174,6 +2368,8 @@ mod tests {
                     snapshot_id: Some("snapshot-a".into()),
                 },
                 audit_events: audit_events.clone(),
+                audit_chain_events: audit_events.clone(),
+                audit_chain_anchor: None,
                 export_body: "body".into(),
             })
             .await

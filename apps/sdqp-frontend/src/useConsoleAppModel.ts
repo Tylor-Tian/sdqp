@@ -30,14 +30,16 @@ import {
   submitAsyncQueryCommand,
   toggleTemplateVisibilityCommand
 } from "./analysisEvidenceController";
+import { saveDownloadPreviewToBrowser } from "./browserDownload";
 import {
+  type ApprovalAction,
   completeStepUpCommand,
-  delegateApprovalCommand,
   evaluateDevicePostureCommand,
   freezeProjectCommand,
   loadApprovalQueueCommand,
   refreshSessionCommand,
   startLoginCommand,
+  submitApprovalActionCommand,
   submitPermissionRequestCommand,
   switchProjectCommand
 } from "./controlSurfaceController";
@@ -81,6 +83,7 @@ export type PersonaOption = {
   username: string;
   label: string;
   mfaCode: string;
+  preferCodeProof?: boolean;
 };
 
 export type DataSourceOption = {
@@ -99,6 +102,16 @@ export type AuditActionOption = {
   label: string;
 };
 
+export type WorkspaceVisibility = {
+  canManageProjects: boolean;
+  showPermissionsPanel: boolean;
+  showSecurityPanel: boolean;
+  showApprovalQueuePanel: boolean;
+  showQueryWorkbenchPanel: boolean;
+  showUebaAuditPanel: boolean;
+  showAnalysisWorkspace: boolean;
+};
+
 type ChallengeState = {
   pendingSessionId: string;
   method: string;
@@ -115,7 +128,13 @@ export const PERSONAS: PersonaOption[] = [
   { key: "analyst", username: "analyst", label: "Analyst", mfaCode: "000000" },
   { key: "security", username: "security", label: "Security", mfaCode: "000000" },
   { key: "manager", username: "manager", label: "Manager", mfaCode: "000000" },
-  { key: "sysadmin", username: "sysadmin", label: "Sysadmin", mfaCode: "webauthn-ok" }
+  {
+    key: "sysadmin",
+    username: "sysadmin",
+    label: "Sysadmin",
+    mfaCode: "webauthn-ok",
+    preferCodeProof: true
+  }
 ];
 
 export const DATA_SOURCE_OPTIONS: DataSourceOption[] = [
@@ -165,6 +184,54 @@ const DEFAULT_EXPORT_TEMPLATE = EVIDENCE_TEMPLATE_OPTIONS[0]?.value ?? "china";
 const DEFAULT_EXPORT_BODY = "stage12 export";
 const DEFAULT_AUDIT_ACTION = "query";
 const DEFAULT_AUDIT_LIMIT = 10;
+const ANALYST_AUDIT_ACCESS_MESSAGE =
+  "Audit search requires Auditor role. The analyst persona cannot query audit events in this demo.";
+
+export function resolvePersonaWorkspaceVisibility(personaKey: string): WorkspaceVisibility {
+  switch (personaKey) {
+    case "manager":
+      return {
+        canManageProjects: false,
+        showPermissionsPanel: false,
+        showSecurityPanel: false,
+        showApprovalQueuePanel: true,
+        showQueryWorkbenchPanel: false,
+        showUebaAuditPanel: false,
+        showAnalysisWorkspace: false
+      };
+    case "security":
+      return {
+        canManageProjects: false,
+        showPermissionsPanel: false,
+        showSecurityPanel: true,
+        showApprovalQueuePanel: true,
+        showQueryWorkbenchPanel: false,
+        showUebaAuditPanel: true,
+        showAnalysisWorkspace: false
+      };
+    case "sysadmin":
+      return {
+        canManageProjects: true,
+        showPermissionsPanel: false,
+        showSecurityPanel: true,
+        showApprovalQueuePanel: false,
+        showQueryWorkbenchPanel: false,
+        showUebaAuditPanel: true,
+        showAnalysisWorkspace: false
+      };
+    case "analyst":
+    default:
+      return {
+        canManageProjects: false,
+        showPermissionsPanel: true,
+        showSecurityPanel: false,
+        showApprovalQueuePanel: false,
+        showQueryWorkbenchPanel: true,
+        showUebaAuditPanel: false,
+        showAnalysisWorkspace: true
+      };
+  }
+}
 
 function resolveSourceType(dataSourceId: string) {
   return DATA_SOURCE_OPTIONS.find((option) => option.id === dataSourceId)?.sourceType ?? DEFAULT_SOURCE_TYPE;
@@ -186,6 +253,7 @@ export function useConsoleAppModel({
   pollIntervalMs: number;
 }) {
   const [personaKey, setPersonaKey] = useState("analyst");
+  const [workspacePersonaKey, setWorkspacePersonaKey] = useState("analyst");
   const [challenge, setChallenge] = useState<ChallengeState>(null);
   const [session, setSession] = useState<SessionTokens | null>(null);
   const [projects, setProjects] = useState<ProjectsResponse["projects"]>([]);
@@ -228,7 +296,7 @@ export function useConsoleAppModel({
   const [riskResult, setRiskResult] = useState<RiskResult | null>(null);
   const [auditAction, setAuditAction] = useState(DEFAULT_AUDIT_ACTION);
   const [auditLimit, setAuditLimit] = useState(DEFAULT_AUDIT_LIMIT);
-  const [, setAuditMessage] = useState("");
+  const [auditMessage, setAuditMessage] = useState("");
   const [auditView, setAuditView] = useState<AuditViewSummary | null>(null);
   const [alerts, setAlerts] = useState<UebaAlerts | null>(null);
   const [baselines, setBaselines] = useState<UebaBaselines | null>(null);
@@ -239,6 +307,7 @@ export function useConsoleAppModel({
   const taskStreamPathRef = useRef<string | null>(null);
 
   const persona = PERSONAS.find((item) => item.key === personaKey) ?? PERSONAS[0];
+  const workspaceVisibility = resolvePersonaWorkspaceVisibility(workspacePersonaKey);
   const activeRefreshToken = session?.refreshToken ?? "refresh-placeholder";
 
   const applySession = (nextSession: SessionTokens | null, nextProjectId = projectId) => {
@@ -461,6 +530,7 @@ export function useConsoleAppModel({
         challenge,
         pendingSessionId: challenge.pendingSessionId,
         mfaCode: persona.mfaCode,
+        preferCodeProof: persona.preferCodeProof === true,
         applySession,
         setProjects,
         setProjectId,
@@ -470,6 +540,7 @@ export function useConsoleAppModel({
         refreshAnalysisTemplates,
         clearChallenge: () => setChallenge(null)
       });
+      setWorkspacePersonaKey(persona.key);
     } finally {
       setIsHydrating(false);
     }
@@ -553,7 +624,8 @@ export function useConsoleAppModel({
       client,
       refreshToken: activeRefreshToken,
       mfaCode: persona.mfaCode,
-      challenge: riskResult?.challenge ?? null
+      challenge: riskResult?.challenge ?? null,
+      preferCodeProof: persona.preferCodeProof === true
     });
     applySession(result.session, projectId);
     setRiskResult(result.riskResult);
@@ -601,8 +673,9 @@ export function useConsoleAppModel({
     if (authorization) {
       setDownloadAuthorization(authorization.authorization);
       setDownloadAuthorizationSummary(authorization.summary);
-      setDownloadPreview(null);
-      setDownloadPreviewSummary(null);
+      setDownloadPreview(authorization.preview);
+      setDownloadPreviewSummary(authorization.previewSummary);
+      saveDownloadPreviewToBrowser(authorization.preview);
     }
   };
 
@@ -631,6 +704,7 @@ export function useConsoleAppModel({
     onPersonaKeyChange: setPersonaKey,
     onStartLogin: () =>
       void runAction(async () => {
+        setWorkspacePersonaKey(persona.key);
         setChallenge(
           await startLoginCommand({
             client,
@@ -650,6 +724,7 @@ export function useConsoleAppModel({
 
   const projectControlPanelProps = {
     isHydrating,
+    canManageProjects: workspaceVisibility.canManageProjects,
     projectId,
     projects,
     projectStateMessage,
@@ -709,26 +784,53 @@ export function useConsoleAppModel({
       void runAction(completeStepUp, "Step-up verification completed.")
   };
 
+  const loadApprovalTasksIntoPanel = async () => {
+    const tasks = await loadApprovalQueueCommand({
+      client
+    });
+    setApprovalTasks(tasks);
+    return tasks;
+  };
+
+  const approvalQueueMessage = (tasks: ApprovalTask[]) =>
+    tasks.length === 0
+      ? "No approval tasks pending."
+      : `Loaded ${tasks.length} approval task${tasks.length === 1 ? "" : "s"}.`;
+
+  const completeApprovalAction = async (instanceId: string, action: ApprovalAction) => {
+    const result = await submitApprovalActionCommand({
+      client,
+      instanceId,
+      action
+    });
+    const tasks = await loadApprovalTasksIntoPanel();
+    setApprovalMessage(`${result.approvalMessage}. ${approvalQueueMessage(tasks)}`);
+  };
+
   const approvalQueuePanelProps = {
     isHydrating,
     approvalTasks,
     approvalMessage,
     onLoadApprovalQueue: () =>
       void runAction(async () => {
-        setApprovalTasks(
-          await loadApprovalQueueCommand({
-            client
-          })
-        );
+        const tasks = await loadApprovalTasksIntoPanel();
+        setApprovalMessage(approvalQueueMessage(tasks));
       }, "Approval queue loaded."),
+    onApproveApproval: (instanceId: string) =>
+      void runAction(
+        () => completeApprovalAction(instanceId, "approve"),
+        "Approval approved."
+      ),
+    onRejectApproval: (instanceId: string) =>
+      void runAction(
+        () => completeApprovalAction(instanceId, "reject"),
+        "Approval rejected."
+      ),
     onDelegateApproval: (instanceId: string) =>
-      void runAction(async () => {
-        const result = await delegateApprovalCommand({
-          client,
-          instanceId
-        });
-        setApprovalMessage(result.approvalMessage);
-      }, "Approval delegation completed.")
+      void runAction(
+        () => completeApprovalAction(instanceId, "delegate"),
+        "Approval delegation completed."
+      )
   };
 
   const queryWorkbenchPanelProps = {
@@ -762,18 +864,29 @@ export function useConsoleAppModel({
     auditActionOptions: AUDIT_ACTION_OPTIONS,
     auditLimit,
     auditLimitOptions: AUDIT_LIMIT_OPTIONS,
+    auditMessage,
     auditView,
     onAuditActionChange: handleAuditActionChange,
     onAuditLimitChange: handleAuditLimitChange,
     onLoadAuditView: () =>
       void runAction(async () => {
-        const nextAuditView = await loadAuditViewCommand({
+        if (personaKey === "analyst") {
+          setAuditMessage(ANALYST_AUDIT_ACCESS_MESSAGE);
+          setAuditView(null);
+          setStatusMessage(ANALYST_AUDIT_ACCESS_MESSAGE);
+          return;
+        }
+
+        const result = await loadAuditViewCommand({
           client,
           auditFilters: auditSearchConfig
         });
-        setAuditMessage("");
-        setAuditView(nextAuditView);
-      }, "Audit view loaded.")
+        setAuditMessage(result.auditMessage);
+        setAuditView(result.auditView);
+        if (result.auditView) {
+          setStatusMessage("Audit view loaded.");
+        }
+      })
   };
 
   const analysisTemplatesPanelProps = {
@@ -911,7 +1024,7 @@ export function useConsoleAppModel({
         return;
       }
 
-      void runAction(authorizeActiveDownload, "Download authorization issued.");
+      void runAction(authorizeActiveDownload, "Download authorized and browser download started.");
     },
     onPreviewDownload: () => {
       if (!downloadAuthorization) {
@@ -943,6 +1056,7 @@ export function useConsoleAppModel({
 
   return {
     showWorkspace: Boolean(session || challenge),
+    workspaceVisibility,
     securityNoticeBannerProps: {
       notice: securityNotice
     },

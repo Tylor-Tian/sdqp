@@ -32,6 +32,7 @@ export function App({
         securityNoticeBannerProps={appModel.securityNoticeBannerProps}
         mfaChallengePanelProps={appModel.mfaChallengePanelProps}
         showWorkspace={appModel.showWorkspace}
+        workspaceVisibility={appModel.workspaceVisibility}
         projectControlPanelProps={appModel.projectControlPanelProps}
         permissionsPanelProps={appModel.permissionsPanelProps}
         securityPanelProps={appModel.securityPanelProps}

@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type FrontendClient } from "./api";
-import { useConsoleAppModel } from "./useConsoleAppModel";
+import { resolvePersonaWorkspaceVisibility, useConsoleAppModel } from "./useConsoleAppModel";
 
 function createClient(overrides?: Partial<FrontendClient>): FrontendClient {
   return {
@@ -271,8 +271,18 @@ function createClient(overrides?: Partial<FrontendClient>): FrontendClient {
       completed_at: "2026-03-30T09:01:00Z"
     }),
     getExportTask: vi.fn(),
-    authorizeDownload: vi.fn(),
-    downloadExport: vi.fn(),
+    authorizeDownload: vi.fn().mockResolvedValue({
+      task_id: "export-a",
+      download_token: "download-a",
+      file_name: "evidence.txt",
+      media_type: "text/plain",
+      expires_at: "2026-03-30T09:10:00Z"
+    }),
+    downloadExport: vi.fn().mockResolvedValue({
+      content: "download preview",
+      contentType: "text/plain",
+      fileName: "evidence.txt"
+    }),
     getUebaAlerts: vi.fn().mockResolvedValue({
       alerts: [],
       step_up_sessions: 0,
@@ -288,6 +298,45 @@ function createClient(overrides?: Partial<FrontendClient>): FrontendClient {
 }
 
 describe("useConsoleAppModel", () => {
+  it("maps personas to the role-scoped workspace surfaces", () => {
+    expect(resolvePersonaWorkspaceVisibility("analyst")).toEqual({
+      canManageProjects: false,
+      showPermissionsPanel: true,
+      showSecurityPanel: false,
+      showApprovalQueuePanel: false,
+      showQueryWorkbenchPanel: true,
+      showUebaAuditPanel: false,
+      showAnalysisWorkspace: true
+    });
+    expect(resolvePersonaWorkspaceVisibility("manager")).toEqual({
+      canManageProjects: false,
+      showPermissionsPanel: false,
+      showSecurityPanel: false,
+      showApprovalQueuePanel: true,
+      showQueryWorkbenchPanel: false,
+      showUebaAuditPanel: false,
+      showAnalysisWorkspace: false
+    });
+    expect(resolvePersonaWorkspaceVisibility("security")).toEqual({
+      canManageProjects: false,
+      showPermissionsPanel: false,
+      showSecurityPanel: true,
+      showApprovalQueuePanel: true,
+      showQueryWorkbenchPanel: false,
+      showUebaAuditPanel: true,
+      showAnalysisWorkspace: false
+    });
+    expect(resolvePersonaWorkspaceVisibility("sysadmin")).toEqual({
+      canManageProjects: true,
+      showPermissionsPanel: false,
+      showSecurityPanel: true,
+      showApprovalQueuePanel: false,
+      showQueryWorkbenchPanel: false,
+      showUebaAuditPanel: true,
+      showAnalysisWorkspace: false
+    });
+  });
+
   it("hydrates the workspace and assembles the shell props after MFA", async () => {
     const client = createClient();
     const { result } = renderHook(() =>
@@ -387,6 +436,7 @@ describe("useConsoleAppModel", () => {
     );
 
     act(() => {
+      result.current.heroPanelProps.onPersonaKeyChange("security");
       result.current.heroPanelProps.onStartLogin();
     });
     await waitFor(() => {
@@ -440,6 +490,51 @@ describe("useConsoleAppModel", () => {
       });
     });
 
+    act(() => {
+      result.current.evidenceExportPanelProps.onAuthorizeDownload();
+    });
+
+    await waitFor(() => {
+      expect(client.authorizeDownload).toHaveBeenCalledWith("export-a", 300);
+      expect(client.downloadExport).toHaveBeenCalledWith("download-a");
+      expect(result.current.evidenceExportPanelProps.downloadPreviewSummary?.fileName).toBe(
+        "evidence.txt"
+      );
+    });
+  });
+
+  it("keeps analyst audit permission failures local to the audit panel", async () => {
+    const client = createClient();
+    const { result } = renderHook(() =>
+      useConsoleAppModel({
+        client,
+        pollIntervalMs: 1
+      })
+    );
+
+    act(() => {
+      result.current.heroPanelProps.onStartLogin();
+    });
+    await waitFor(() => {
+      expect(result.current.mfaChallengePanelProps.challenge).not.toBeNull();
+    });
+    act(() => {
+      result.current.heroPanelProps.onCompleteMfa();
+    });
+    await waitFor(() => {
+      expect(result.current.showWorkspace).toBe(true);
+    });
+
+    act(() => {
+      result.current.uebaAuditPanelProps.onLoadAuditView();
+    });
+
+    await waitFor(() => {
+      expect(result.current.uebaAuditPanelProps.auditMessage).toContain("Auditor role");
+      expect(result.current.uebaAuditPanelProps.auditView).toBeNull();
+      expect(result.current.securityNoticeBannerProps.notice).toBeNull();
+      expect(client.searchAudit).not.toHaveBeenCalled();
+    });
   });
 
   it("surfaces 403 approval failures through the shell-level notice wiring", async () => {
@@ -475,6 +570,114 @@ describe("useConsoleAppModel", () => {
         "Step-up or access upgrade required"
       );
       expect(result.current.heroPanelProps.statusMessage).toBe("Forbidden approval queue");
+    });
+  });
+
+  it("shows an explicit empty state when the approval queue has no pending tasks", async () => {
+    const client = createClient({
+      getApprovalTasks: vi.fn().mockResolvedValue({ tasks: [] })
+    });
+    const { result } = renderHook(() =>
+      useConsoleAppModel({
+        client,
+        pollIntervalMs: 1
+      })
+    );
+
+    act(() => {
+      result.current.heroPanelProps.onPersonaKeyChange("manager");
+      result.current.heroPanelProps.onStartLogin();
+    });
+    await waitFor(() => {
+      expect(result.current.mfaChallengePanelProps.challenge).not.toBeNull();
+    });
+    act(() => {
+      result.current.heroPanelProps.onCompleteMfa();
+    });
+    await waitFor(() => {
+      expect(result.current.showWorkspace).toBe(true);
+    });
+
+    act(() => {
+      result.current.approvalQueuePanelProps.onLoadApprovalQueue();
+    });
+
+    await waitFor(() => {
+      expect(result.current.approvalQueuePanelProps.approvalTasks).toEqual([]);
+      expect(result.current.approvalQueuePanelProps.approvalMessage).toBe(
+        "No approval tasks pending."
+      );
+      expect(result.current.securityNoticeBannerProps.notice).toBeNull();
+    });
+  });
+
+  it("submits manager approval actions and refreshes the queue", async () => {
+    const approvalTask = {
+      instance_id: "approval-a",
+      application_id: "application-a",
+      applicant_user_id: "user-analyst",
+      data_source_id: "datasource-rest",
+      step_id: "step-1",
+      status: "pending",
+      pending_approvers: ["user-manager-a"],
+      requested_fields: ["employee_id"],
+      due_at: "2026-03-30T11:00:00Z",
+      escalation_target: null,
+      delegated_to: null
+    };
+    const client = createClient({
+      getApprovalTasks: vi
+        .fn()
+        .mockResolvedValueOnce({ tasks: [approvalTask] })
+        .mockResolvedValueOnce({ tasks: [] }),
+      submitApprovalAction: vi.fn().mockResolvedValue({
+        instance_id: "approval-a",
+        status: "approved",
+        application_status: "approved"
+      })
+    });
+    const { result } = renderHook(() =>
+      useConsoleAppModel({
+        client,
+        pollIntervalMs: 1
+      })
+    );
+
+    act(() => {
+      result.current.heroPanelProps.onPersonaKeyChange("manager");
+      result.current.heroPanelProps.onStartLogin();
+    });
+    await waitFor(() => {
+      expect(result.current.mfaChallengePanelProps.challenge).not.toBeNull();
+    });
+    act(() => {
+      result.current.heroPanelProps.onCompleteMfa();
+    });
+    await waitFor(() => {
+      expect(result.current.showWorkspace).toBe(true);
+    });
+
+    act(() => {
+      result.current.approvalQueuePanelProps.onLoadApprovalQueue();
+    });
+    await waitFor(() => {
+      expect(result.current.approvalQueuePanelProps.approvalTasks).toEqual([approvalTask]);
+    });
+
+    act(() => {
+      result.current.approvalQueuePanelProps.onApproveApproval("approval-a");
+    });
+
+    await waitFor(() => {
+      expect(client.submitApprovalAction).toHaveBeenCalledWith({
+        instanceId: "approval-a",
+        action: "approve",
+        delegateTo: undefined
+      });
+      expect(result.current.approvalQueuePanelProps.approvalTasks).toEqual([]);
+      expect(result.current.approvalQueuePanelProps.approvalMessage).toBe(
+        "Executed approve -> approved. No approval tasks pending."
+      );
     });
   });
 

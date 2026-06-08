@@ -92,4 +92,18 @@ if (-not $page.rows -or $page.rows.Count -lt 1) {
   throw "Snapshot page returned no rows."
 }
 
+$export = Invoke-RestMethod `
+  -Method Post `
+  -Uri "$ApiBaseUrl/v1/exports/evidence" `
+  -Headers $headers `
+  -ContentType "application/json" `
+  -Body (@{
+      snapshot_id = $status.snapshot_id
+      template = "china"
+    } | ConvertTo-Json)
+
+if ($export.status -ne "completed" -or -not $export.download_ready -or -not $export.integrity_verified) {
+  throw "Evidence export did not complete successfully for snapshot $($status.snapshot_id)."
+}
+
 Write-Host "Docker smoke completed successfully."

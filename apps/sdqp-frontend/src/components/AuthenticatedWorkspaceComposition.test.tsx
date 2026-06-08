@@ -46,6 +46,14 @@ vi.mock("./AnalysisWorkspaceShell", () => ({
 function buildProps() {
   return {
     showWorkspace: true,
+    workspaceVisibility: {
+      showPermissionsPanel: true,
+      showSecurityPanel: true,
+      showApprovalQueuePanel: true,
+      showQueryWorkbenchPanel: true,
+      showUebaAuditPanel: true,
+      showAnalysisWorkspace: true
+    },
     projectControlPanelProps: {} as ComponentProps<typeof ProjectControlPanel>,
     permissionsPanelProps: {} as ComponentProps<typeof PermissionsPanel>,
     securityPanelProps: {} as ComponentProps<typeof SecurityPanel>,
@@ -78,5 +86,30 @@ describe("AuthenticatedWorkspaceComposition", () => {
 
     expect(screen.queryByTestId("authenticated-workspace-shell")).not.toBeInTheDocument();
     expect(screen.queryByTestId("analysis-workspace-shell")).not.toBeInTheDocument();
+  });
+
+  it("renders only the analyst workspace surfaces when analyst capabilities are active", () => {
+    render(
+      <AuthenticatedWorkspaceComposition
+        {...buildProps()}
+        workspaceVisibility={{
+          showPermissionsPanel: true,
+          showSecurityPanel: false,
+          showApprovalQueuePanel: false,
+          showQueryWorkbenchPanel: true,
+          showUebaAuditPanel: false,
+          showAnalysisWorkspace: true
+        }}
+      />
+    );
+
+    expect(screen.getByTestId("project-control-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("permissions-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("query-workbench-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("detail-page-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("analysis-workspace-shell")).toBeInTheDocument();
+    expect(screen.queryByTestId("security-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("approval-queue-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ueba-audit-panel")).not.toBeInTheDocument();
   });
 });

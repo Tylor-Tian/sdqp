@@ -3,7 +3,8 @@
 target
 apps/sdqp-frontend/node_modules
 apps/sdqp-frontend/dist
+apps/*/tests
+crates/*/tests
 tests/fixtures/generated
 **/*.log
 **/.DS_Store
-

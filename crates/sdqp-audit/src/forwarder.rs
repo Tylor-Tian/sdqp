@@ -363,9 +363,7 @@ impl AuditForwarder for KafkaAuditForwarder {
             .await
             .map(|topics| topics.iter().any(|topic| topic.name == self.config.topic))
             .unwrap_or(false);
-        if !topic_exists
-            && let Ok(controller) = client.controller_client()
-        {
+        if !topic_exists && let Ok(controller) = client.controller_client() {
             let _ = controller
                 .create_topic(&self.config.topic, 1, 1, 5_000)
                 .await;

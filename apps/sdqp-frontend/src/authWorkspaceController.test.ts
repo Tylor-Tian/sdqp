@@ -435,4 +435,88 @@ describe("authWorkspaceController", () => {
       webauthnAssertion
     });
   });
+
+  it("uses the configured static proof for local webauthn demo personas", async () => {
+    const session = {
+      accessToken: "access-a",
+      refreshToken: "refresh-a",
+      sessionId: "session-a"
+    };
+    const client: Pick<
+      FrontendClient,
+      | "setSession"
+      | "verifyMfa"
+      | "createWebAuthnAssertion"
+      | "getProjects"
+      | "getPermissionGrants"
+      | "getUebaAlerts"
+      | "getUebaBaselines"
+    > = {
+      setSession: vi.fn(),
+      verifyMfa: vi.fn().mockResolvedValue(session),
+      createWebAuthnAssertion: vi.fn(),
+      getProjects: vi.fn().mockResolvedValue({
+        projects: [
+          {
+            project_id: "project-alpha",
+            tenant_id: "tenant-alpha",
+            state: "active",
+            can_accept_new_permissions: true,
+            can_export: true,
+            read_only: false
+          }
+        ]
+      }),
+      getPermissionGrants: vi.fn().mockResolvedValue({ grants: [] }),
+      getUebaAlerts: vi.fn().mockResolvedValue({
+        alerts: [],
+        step_up_sessions: 0,
+        permissions_revoked: 0,
+        terminated_sessions: 0
+      }),
+      getUebaBaselines: vi.fn().mockResolvedValue({
+        user_baselines: [],
+        entity_baselines: []
+      })
+    };
+
+    await hydrateWorkspaceSession({
+      client,
+      challenge: {
+        pendingSessionId: "pending-webauthn",
+        method: "webauthn",
+        details: {
+          challengeId: "challenge-a",
+          method: "webauthn",
+          reason: "login authentication",
+          expiresAt: "2026-04-11T12:00:00Z",
+          webauthnRequest: {
+            challenge: "challenge-a",
+            rpId: "sdqp.local",
+            origin: "https://sdqp.local",
+            credentialId: "credential-a",
+            timeoutMs: 300000,
+            userVerification: "required"
+          }
+        }
+      },
+      pendingSessionId: "pending-webauthn",
+      mfaCode: "webauthn-ok",
+      preferCodeProof: true,
+      applySession: vi.fn(),
+      setProjects: createSetter<[]>(),
+      setProjectId: createSetter<string>(),
+      setPermissionGrants: createSetter<[]>(),
+      setAlerts: createSetter<null>(),
+      setBaselines: createSetter<null>(),
+      refreshAnalysisTemplates: vi.fn().mockResolvedValue([]),
+      clearChallenge: vi.fn()
+    });
+
+    expect(client.createWebAuthnAssertion).not.toHaveBeenCalled();
+    expect(client.verifyMfa).toHaveBeenCalledWith({
+      pendingSessionId: "pending-webauthn",
+      code: "webauthn-ok"
+    });
+  });
 });

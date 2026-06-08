@@ -4376,7 +4376,7 @@ impl ApiPersistence {
                     "approvers": [
                         { "kind": "Manager" }
                     ],
-                    "timeout_minutes": 1,
+                    "timeout_minutes": 60,
                     "escalation": { "kind": "User", "value": "user-security-a" }
                 }
             ]
@@ -4624,7 +4624,7 @@ impl ApiPersistence {
             });
         }
 
-        Ok(events)
+        Ok(order_audit_events_by_hash_chain(events))
     }
 
     async fn load_audit_checkpoints(&self) -> Result<Vec<AuditCheckpoint>, PersistenceError> {
@@ -4950,6 +4950,57 @@ fn parse_key_rotation_operation(label: &str) -> Result<KeyRotationOperation, Per
     KeyRotationOperation::parse(label).ok_or_else(|| {
         PersistenceError::AuditArtifact(format!("unknown key rotation operation label: {label}"))
     })
+}
+
+fn order_audit_events_by_hash_chain(events: Vec<AuditEvent>) -> Vec<AuditEvent> {
+    if events.len() <= 1 {
+        return events;
+    }
+
+    let event_count = events.len();
+    let mut events_by_prev_hash: HashMap<String, Vec<AuditEvent>> = HashMap::new();
+    for event in events {
+        events_by_prev_hash
+            .entry(event.prev_hash.clone())
+            .or_default()
+            .push(event);
+    }
+    for candidates in events_by_prev_hash.values_mut() {
+        sort_audit_events_deterministically(candidates);
+    }
+
+    let mut ordered = Vec::with_capacity(event_count);
+    let mut current_hash = "GENESIS".to_string();
+    while let Some(mut candidates) = events_by_prev_hash.remove(&current_hash) {
+        let event = candidates.remove(0);
+        if !candidates.is_empty() {
+            events_by_prev_hash.insert(current_hash, candidates);
+        }
+        current_hash = event.event_hash.clone();
+        ordered.push(event);
+    }
+
+    if ordered.len() == event_count {
+        return ordered;
+    }
+
+    let mut leftovers = events_by_prev_hash
+        .into_values()
+        .flatten()
+        .collect::<Vec<_>>();
+    sort_audit_events_deterministically(&mut leftovers);
+    ordered.extend(leftovers);
+    ordered
+}
+
+fn sort_audit_events_deterministically(events: &mut [AuditEvent]) {
+    events.sort_by_key(|event| {
+        (
+            event.timestamp,
+            event.event_id.clone(),
+            event.event_hash.clone(),
+        )
+    });
 }
 
 fn project_state_label(state: ProjectState) -> &'static str {
@@ -5459,9 +5510,11 @@ fn audit_archive_dir(postgres_dsn: &str, configured_dir: &str) -> PathBuf {
 mod tests {
     use super::{
         PersistenceError, audit_replica_path, auth_source_label, mfa_method_label,
-        parse_auth_source, parse_mfa_method, parse_project_state, parse_query_task_state,
-        parse_role, project_state_label, query_task_state_label, role_label,
+        order_audit_events_by_hash_chain, parse_auth_source, parse_mfa_method, parse_project_state,
+        parse_query_task_state, parse_role, project_state_label, query_task_state_label,
+        role_label,
     };
+    use sdqp_audit::{ActionResult, ActionType, ActorInfo, AuditEvent, TargetRef, verify_chain};
     use sdqp_datasource_adapter::task::QueryTaskState;
     use sdqp_system_security::{MfaMethod, Role, TrustedAuthenticationSource};
     use sdqp_tenant_isolation::ProjectState;
@@ -5512,5 +5565,48 @@ mod tests {
     fn audit_replica_path_uses_database_name() {
         let path = audit_replica_path("postgres://sdqp:sdqp@127.0.0.1:5432/stage5_db");
         assert!(path.ends_with("stage5_db-replica.json"));
+    }
+
+    #[test]
+    fn audit_events_are_reordered_by_hash_chain() {
+        let first = audit_event(None, "first");
+        let second = audit_event(Some(first.event_hash.clone()), "second");
+        let third = audit_event(Some(second.event_hash.clone()), "third");
+
+        let ordered =
+            order_audit_events_by_hash_chain(vec![third.clone(), first.clone(), second.clone()]);
+
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|event| event.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                first.event_id.as_str(),
+                second.event_id.as_str(),
+                third.event_id.as_str(),
+            ]
+        );
+        assert!(verify_chain(&ordered));
+    }
+
+    fn audit_event(prev_hash: Option<String>, context: &str) -> AuditEvent {
+        AuditEvent::new(
+            ActorInfo {
+                user_id: "user-a".into(),
+                session_id: "session-a".into(),
+                ip_address: "127.0.0.1".into(),
+            },
+            ActionType::Query,
+            TargetRef {
+                tenant_id: "tenant-alpha".into(),
+                project_id: Some("project-alpha".into()),
+                resource_id: "resource-a".into(),
+            },
+            context,
+            ActionResult::Success,
+            None,
+            prev_hash,
+        )
     }
 }

@@ -7,7 +7,7 @@ use http::{Method, Request, StatusCode, header};
 use sdqp_api::{
     BatchScanResponse, EvidenceExportResponse, ExportDownloadAuthorizationResponse, LoginResponse,
     QuerySubmitResponse, QueryTaskStatusResponse, TokenPairResponse, WatermarkDetectResponse,
-    WatermarkVerifyResponse, build_router,
+    WatermarkVerifyResponse, build_router, build_router_with_settings,
 };
 use sdqp_system_security::{
     MfaProviderConfig, MfaProviderRegistry, TotpProviderConfig, WebAuthnProviderConfig,
@@ -209,7 +209,20 @@ async fn decode_json<T: serde::de::DeserializeOwned>(response: http::Response<Bo
     serde_json::from_slice(&bytes).expect("json")
 }
 
-async fn analyst_tokens(app: axum::Router) -> TokenPairResponse {
+fn user_id_for_username(username: &str) -> &str {
+    match username {
+        "analyst" => "user-analyst",
+        "mixed" => "user-mixed",
+        "sysadmin" => "user-sysadmin",
+        other => panic!("missing test user id mapping for {other}"),
+    }
+}
+
+async fn user_tokens(
+    app: axum::Router,
+    username: &str,
+    device_fingerprint: &str,
+) -> TokenPairResponse {
     let settings = sample_settings();
     let login: LoginResponse = decode_json(
         json_request(
@@ -217,9 +230,9 @@ async fn analyst_tokens(app: axum::Router) -> TokenPairResponse {
             Method::POST,
             "/auth/login",
             Some(serde_json::json!({
-                "username": "analyst",
+                "username": username,
                 "password": "password123",
-                "device_fingerprint": "device-phase5"
+                "device_fingerprint": device_fingerprint
             })),
             &[("x-forwarded-for", "127.0.0.1")],
         )
@@ -245,8 +258,12 @@ async fn analyst_tokens(app: axum::Router) -> TokenPairResponse {
         },
         dev_accept_static_code: settings.security.mfa_allow_dev_bypass,
     });
-    let mfa_code =
-        registry.bootstrap_totp_code_at("tenant-alpha", "user-analyst", "analyst", Utc::now());
+    let mfa_code = registry.bootstrap_totp_code_at(
+        "tenant-alpha",
+        user_id_for_username(username),
+        username,
+        Utc::now(),
+    );
 
     decode_json(
         json_request(
@@ -264,11 +281,60 @@ async fn analyst_tokens(app: axum::Router) -> TokenPairResponse {
     .await
 }
 
+async fn dev_bypass_tokens(
+    app: axum::Router,
+    username: &str,
+    device_fingerprint: &str,
+) -> TokenPairResponse {
+    let login: LoginResponse = decode_json(
+        json_request(
+            app.clone(),
+            Method::POST,
+            "/auth/login",
+            Some(serde_json::json!({
+                "username": username,
+                "password": "password123",
+                "device_fingerprint": device_fingerprint
+            })),
+            &[("x-forwarded-for", "127.0.0.1")],
+        )
+        .await,
+    )
+    .await;
+
+    decode_json(
+        json_request(
+            app,
+            Method::POST,
+            "/auth/mfa/verify",
+            Some(serde_json::json!({
+                "pending_session_id": login.pending_session_id,
+                "code": "000000"
+            })),
+            &[],
+        )
+        .await,
+    )
+    .await
+}
+
+async fn analyst_tokens(app: axum::Router) -> TokenPairResponse {
+    user_tokens(app, "analyst", "device-phase5-analyst").await
+}
+
 fn scoped_headers(token: &str) -> [(&str, &str); 3] {
     [
         ("authorization", token),
         ("x-tenant-id", "tenant-alpha"),
         ("x-project-id", "project-alpha"),
+    ]
+}
+
+fn project_headers<'a>(token: &'a str, project_id: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("authorization", token),
+        ("x-tenant-id", "tenant-alpha"),
+        ("x-project-id", project_id),
     ]
 }
 
@@ -526,6 +592,65 @@ async fn uat_evidence_export_contains_verifiable_watermark_and_timestamp() {
     assert_eq!(png_detect.matches.len(), 1);
     assert_eq!(png_detect.algorithm_match_count, 1);
     assert_eq!(png_detect.matches[0].algorithm, "png_frequency_dct_v1");
+}
+
+#[tokio::test]
+async fn uat_evidence_export_survives_out_of_scope_audit_events() {
+    let mut settings = sample_settings();
+    settings.security.mfa_allow_dev_bypass = true;
+    let app = build_router_with_settings(settings);
+    let admin = dev_bypass_tokens(app.clone(), "sysadmin", "device-phase5-admin").await;
+    let admin_bearer = format!("Bearer {}", admin.access_token);
+    let project_id = format!("project-phase5-gap-{}", ulid::Ulid::new());
+
+    let created = json_request(
+        app.clone(),
+        Method::POST,
+        "/v1/projects",
+        Some(serde_json::json!({
+            "project_id": project_id,
+            "initial_state": "active"
+        })),
+        &[
+            ("authorization", admin_bearer.as_str()),
+            ("x-tenant-id", "tenant-alpha"),
+        ],
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+
+    let out_of_scope_event = json_request(
+        app.clone(),
+        Method::GET,
+        "/v1/project-context",
+        None,
+        &project_headers(&admin_bearer, &project_id),
+    )
+    .await;
+    assert_eq!(out_of_scope_event.status(), StatusCode::OK);
+
+    let analyst = analyst_tokens(app.clone()).await;
+    let analyst_bearer = format!("Bearer {}", analyst.access_token);
+    let snapshot_id =
+        wait_for_completed_snapshot(app.clone(), &analyst_bearer, &["employee_id"]).await;
+
+    let export = json_request(
+        app,
+        Method::POST,
+        "/v1/exports/evidence",
+        Some(serde_json::json!({
+            "snapshot_id": snapshot_id,
+            "template": "china"
+        })),
+        &scoped_headers(&analyst_bearer),
+    )
+    .await;
+
+    assert_eq!(export.status(), StatusCode::OK);
+    let export: EvidenceExportResponse = decode_json(export).await;
+    assert!(export.audit_chain_valid);
+    assert!(export.integrity_verified);
+    assert_eq!(export.recipient_user_id, "user-analyst");
 }
 
 #[tokio::test]

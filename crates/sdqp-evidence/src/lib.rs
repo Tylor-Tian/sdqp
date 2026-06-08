@@ -1,11 +1,11 @@
 mod blockchain;
 mod tsa;
 
-use std::{str::FromStr, sync::Arc};
+use std::{collections::HashSet, str::FromStr, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sdqp_audit::{AuditContextFields, AuditEvent, verify_chain};
+use sdqp_audit::{AuditCheckpoint, AuditContextFields, AuditEvent, verify_chain_with_anchor};
 use sdqp_encryption::{
     DevelopmentEnvelopeCipher, EncryptedPayload, EncryptionError, EnvelopeCipher,
 };
@@ -815,6 +815,8 @@ pub struct EvidenceBuildRequest {
     pub metadata_manifest: EvidenceMetadataManifest,
     pub watermark_payload: WatermarkPayload,
     pub audit_events: Vec<AuditEvent>,
+    pub audit_chain_events: Vec<AuditEvent>,
+    pub audit_chain_anchor: Option<AuditCheckpoint>,
     pub export_body: String,
 }
 
@@ -910,10 +912,6 @@ impl EvidenceBuilder {
         &self,
         request: EvidenceBuildRequest,
     ) -> Result<EvidencePackage, EvidenceError> {
-        if !verify_chain(&request.audit_events) {
-            return Err(EvidenceError::AuditChainBroken);
-        }
-
         let EvidenceBuildRequest {
             snapshot_id,
             template,
@@ -921,8 +919,22 @@ impl EvidenceBuilder {
             metadata_manifest,
             watermark_payload,
             audit_events,
+            audit_chain_events,
+            audit_chain_anchor,
             export_body,
         } = request;
+        let chain_events = if audit_chain_events.is_empty() {
+            &audit_events
+        } else {
+            &audit_chain_events
+        };
+        if !audit_events_are_covered_by_chain(
+            &audit_events,
+            chain_events,
+            audit_chain_anchor.as_ref(),
+        ) {
+            return Err(EvidenceError::AuditChainBroken);
+        }
 
         let package_id = Ulid::new().to_string();
         let watermark_token = encode_payload(&watermark_payload)?;
@@ -1108,6 +1120,27 @@ impl EvidenceBuilder {
         package: &EvidencePackage,
         audit_events: &[AuditEvent],
     ) -> EvidenceVerificationReport {
+        self.verify_package_with_chain(package, audit_events, audit_events)
+            .await
+    }
+
+    pub async fn verify_package_with_chain(
+        &self,
+        package: &EvidencePackage,
+        audit_events: &[AuditEvent],
+        audit_chain_events: &[AuditEvent],
+    ) -> EvidenceVerificationReport {
+        self.verify_package_with_chain_and_anchor(package, audit_events, audit_chain_events, None)
+            .await
+    }
+
+    pub async fn verify_package_with_chain_and_anchor(
+        &self,
+        package: &EvidencePackage,
+        audit_events: &[AuditEvent],
+        audit_chain_events: &[AuditEvent],
+        audit_chain_anchor: Option<&AuditCheckpoint>,
+    ) -> EvidenceVerificationReport {
         let expected_audit_event_ids = audit_events
             .iter()
             .map(|event| event.event_id.clone())
@@ -1119,9 +1152,15 @@ impl EvidenceBuilder {
             &package.watermark_token,
         );
 
-        let audit_chain_valid = verify_chain(audit_events)
-            && package.audit_event_count == audit_events.len()
-            && package.manifest.audit_event_ids == expected_audit_event_ids;
+        let chain_events = if audit_chain_events.is_empty() {
+            audit_events
+        } else {
+            audit_chain_events
+        };
+        let audit_chain_valid =
+            audit_events_are_covered_by_chain(audit_events, chain_events, audit_chain_anchor)
+                && package.audit_event_count == audit_events.len()
+                && package.manifest.audit_event_ids == expected_audit_event_ids;
         let manifest_digest_valid = serde_json::to_string(&package.manifest)
             .map(|json| {
                 digest_of(&json) == package.manifest_digest && json == package.manifest_json
@@ -1271,6 +1310,27 @@ impl EvidenceBuilder {
             watermark_valid,
         }
     }
+}
+
+fn audit_events_are_covered_by_chain(
+    audit_events: &[AuditEvent],
+    audit_chain_events: &[AuditEvent],
+    audit_chain_anchor: Option<&AuditCheckpoint>,
+) -> bool {
+    if audit_events.is_empty() {
+        return true;
+    }
+    if !verify_chain_with_anchor(audit_chain_events, audit_chain_anchor) {
+        return false;
+    }
+
+    let chain_hashes = audit_chain_events
+        .iter()
+        .map(|event| event.event_hash.as_str())
+        .collect::<HashSet<_>>();
+    audit_events
+        .iter()
+        .all(|event| event.verify_hash() && chain_hashes.contains(event.event_hash.as_str()))
 }
 
 fn default_secret(candidate: &str, fallback: &str) -> String {
@@ -1663,7 +1723,9 @@ fn verification_status_from_anchor(receipt: &AnchorReceipt) -> EvidenceVerificat
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use sdqp_audit::{ActionResult, ActionType, ActorInfo, AuditEvent, TargetRef};
+    use sdqp_audit::{
+        ActionResult, ActionType, ActorInfo, AuditEvent, TargetRef, create_checkpoint,
+    };
     use sdqp_encryption::DevelopmentEnvelopeCipher;
     use sdqp_watermark::WatermarkPayload;
 
@@ -1766,6 +1828,7 @@ mod tests {
             MockBlockchainAnchor::default(),
             DevelopmentEnvelopeCipher::new("dek-evidence", 0x5A),
         );
+        let events = sample_events();
         let package = builder
             .build_package(EvidenceBuildRequest {
                 snapshot_id: "snapshot-a".into(),
@@ -1773,7 +1836,9 @@ mod tests {
                 recipient: sample_recipient(),
                 metadata_manifest: sample_metadata_manifest(),
                 watermark_payload: sample_payload(),
-                audit_events: sample_events(),
+                audit_events: events.clone(),
+                audit_chain_events: events.clone(),
+                audit_chain_anchor: None,
                 export_body: "phase5 export".into(),
             })
             .await
@@ -1815,6 +1880,8 @@ mod tests {
                 metadata_manifest: sample_metadata_manifest(),
                 watermark_payload: sample_payload(),
                 audit_events: events.clone(),
+                audit_chain_events: events.clone(),
+                audit_chain_anchor: None,
                 export_body: "phase5 export".into(),
             })
             .await
@@ -1833,6 +1900,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn evidence_package_accepts_audit_chain_segment_with_archive_anchor() {
+        let builder = EvidenceBuilder::new(
+            MockTimestampAuthority::default(),
+            MockBlockchainAnchor::default(),
+            DevelopmentEnvelopeCipher::new("dek-evidence", 0x5A),
+        );
+        let events = sample_events();
+        let anchor = create_checkpoint(&events[..1]).expect("archive anchor");
+        let hot_segment = vec![events[1].clone()];
+        let package = builder
+            .build_package(EvidenceBuildRequest {
+                snapshot_id: "snapshot-a".into(),
+                template: EvidenceTemplate::ChinaJudicial,
+                recipient: sample_recipient(),
+                metadata_manifest: sample_metadata_manifest(),
+                watermark_payload: sample_payload(),
+                audit_events: hot_segment.clone(),
+                audit_chain_events: hot_segment.clone(),
+                audit_chain_anchor: Some(anchor.clone()),
+                export_body: "phase5 export".into(),
+            })
+            .await
+            .expect("package");
+
+        let verification = builder
+            .verify_package_with_chain_and_anchor(
+                &package,
+                &hot_segment,
+                &hot_segment,
+                Some(&anchor),
+            )
+            .await;
+
+        assert!(verification.verified);
+        assert!(verification.audit_chain_valid);
+    }
+
+    #[tokio::test]
     async fn registry_keeps_mock_providers_available() {
         let registry = EvidenceProviderRegistry::from_configs(
             TsaProviderConfig::default(),
@@ -1840,6 +1945,7 @@ mod tests {
         )
         .expect("registry");
         let builder = registry.builder();
+        let events = sample_events();
         let package = builder
             .build_package(EvidenceBuildRequest {
                 snapshot_id: "snapshot-a".into(),
@@ -1847,7 +1953,9 @@ mod tests {
                 recipient: sample_recipient(),
                 metadata_manifest: sample_metadata_manifest(),
                 watermark_payload: sample_payload(),
-                audit_events: sample_events(),
+                audit_events: events.clone(),
+                audit_chain_events: events.clone(),
+                audit_chain_anchor: None,
                 export_body: "body".into(),
             })
             .await

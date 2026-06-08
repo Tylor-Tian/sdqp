@@ -476,6 +476,30 @@ export function resolveApiBaseUrl(env: BrowserEnv = import.meta.env): string {
   return configured.replace(/\/+$/, "");
 }
 
+export function resolveDownloadFileName(contentDisposition: string | null): string {
+  if (!contentDisposition) {
+    return "download.txt";
+  }
+
+  const encodedMatch = /(?:^|;)\s*filename\*\s*=\s*([^']*)''([^;]+)/i.exec(contentDisposition);
+  const rawFileName =
+    encodedMatch?.[2] ??
+    /(?:^|;)\s*filename\s*=\s*"([^"]+)"/i.exec(contentDisposition)?.[1] ??
+    /(?:^|;)\s*filename\s*=\s*([^;]+)/i.exec(contentDisposition)?.[1] ??
+    "download.txt";
+
+  let decoded = rawFileName;
+  if (encodedMatch) {
+    try {
+      decoded = decodeURIComponent(rawFileName);
+    } catch {
+      decoded = rawFileName;
+    }
+  }
+  const fileName = decoded.trim().replace(/[\\/]/g, "_");
+  return fileName || "download.txt";
+}
+
 function decodeClaims(token: string): { tenant_id: string } {
   const payload = token.split(".")[1];
   if (!payload) {
@@ -1169,7 +1193,7 @@ export function createBrowserClient(baseUrl = resolveApiBaseUrl()): FrontendClie
       return {
         content: await response.text(),
         contentType: response.headers.get("content-type") ?? "text/plain",
-        fileName: response.headers.get("content-disposition") ?? "download.txt"
+        fileName: resolveDownloadFileName(response.headers.get("content-disposition"))
       };
     },
 

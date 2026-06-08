@@ -6,6 +6,7 @@ import type {
   QueryTaskStatus,
   SnapshotPage
 } from "./api";
+import { ApiError } from "./api";
 import {
   type AuditSearchConfig,
   type AnalysisWorkbenchConfig,
@@ -373,12 +374,22 @@ describe("analysisEvidenceController", () => {
       exportBody: "cross-border export"
     });
     expect(authorization?.authorization.download_token).toBe("download-a");
+    expect(authorization?.preview.fileName).toBe("evidence.txt");
     expect(authorization?.summary).toEqual({
       downloadToken: "download-a",
       fileName: "evidence.txt",
       mediaType: "text/plain",
       expiresAt: "2026-03-30T09:10:00Z"
     });
+    expect(authorization?.previewSummary).toEqual({
+      fileName: "evidence.txt",
+      contentType: "text/plain",
+      lineCount: 1,
+      characterCount: 16,
+      previewLines: ["download preview"],
+      truncated: false
+    });
+    expect(client.downloadExport).toHaveBeenCalledWith("download-a");
     expect(preview).toBeNull();
     expect(filePreview?.preview.fileName).toBe("evidence.txt");
     expect(filePreview?.summary).toEqual({
@@ -415,11 +426,28 @@ describe("analysisEvidenceController", () => {
       limit: 25
     });
     expect(auditMessage).toEqual({
-      chainValid: true,
-      totalMatches: 1,
-      actionLabel: "export",
-      limit: 25,
-      events: []
+      auditMessage: "",
+      auditView: {
+        chainValid: true,
+        totalMatches: 1,
+        actionLabel: "export",
+        limit: 25,
+        events: []
+      }
     });
+  });
+
+  it("returns explicit auditor-role guidance when audit lookup is forbidden", async () => {
+    const client = createClient({
+      searchAudit: vi.fn().mockRejectedValue(new ApiError("Forbidden audit search", 403))
+    });
+
+    const result = await loadAuditViewCommand({
+      client,
+      auditFilters: auditSearchConfig
+    });
+
+    expect(result.auditView).toBeNull();
+    expect(result.auditMessage).toContain("Auditor role");
   });
 });

@@ -10,6 +10,7 @@ import type {
   QueryTaskStatus,
   SnapshotPage
 } from "./api";
+import { ApiError } from "./api";
 import type { SecurityNotice } from "./authWorkspaceController";
 
 type TemplateClient = Pick<
@@ -139,6 +140,11 @@ export type AuditViewSummary = {
   actionLabel: string;
   limit: number;
   events: AuditEventSummary[];
+};
+
+export type AuditViewCommandResult = {
+  auditView: AuditViewSummary | null;
+  auditMessage: string;
 };
 
 const PREVIEW_LINE_LIMIT = 4;
@@ -583,7 +589,7 @@ export async function authorizeEvidenceDownloadCommand({
   client,
   exportTask
 }: {
-  client: Pick<EvidenceClient, "authorizeDownload">;
+  client: Pick<EvidenceClient, "authorizeDownload" | "downloadExport">;
   exportTask: EvidenceExportResponse | null;
 }) {
   if (!exportTask) {
@@ -591,9 +597,12 @@ export async function authorizeEvidenceDownloadCommand({
   }
 
   const authorization = await client.authorizeDownload(exportTask.task_id, 300);
+  const preview = await client.downloadExport(authorization.download_token);
   return {
     authorization,
-    summary: summarizeDownloadAuthorization(authorization)
+    summary: summarizeDownloadAuthorization(authorization),
+    preview,
+    previewSummary: summarizeDownloadPreview(preview)
   };
 }
 
@@ -651,10 +660,25 @@ export async function loadAuditViewCommand({
 }: {
   client: Pick<AuditClient, "searchAudit">;
   auditFilters: AuditSearchConfig;
-}) {
-  const response = await client.searchAudit({
-    action: auditFilters.action || undefined,
-    limit: auditFilters.limit
-  });
-  return summarizeAuditView(response, auditFilters);
+}): Promise<AuditViewCommandResult> {
+  try {
+    const response = await client.searchAudit({
+      action: auditFilters.action || undefined,
+      limit: auditFilters.limit
+    });
+    return {
+      auditView: summarizeAuditView(response, auditFilters),
+      auditMessage: ""
+    };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      return {
+        auditView: null,
+        auditMessage:
+          "Audit search requires Auditor role. Current session cannot query audit events."
+      };
+    }
+
+    throw error;
+  }
 }

@@ -301,8 +301,6 @@ describe("Stage12 UAT", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Authorize Download" }));
     expect(await screen.findByText(/token download-a/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Preview Download" }));
     expect(await screen.findByText("Preview Metadata")).toBeInTheDocument();
     expect(await screen.findByText("L1: download preview")).toBeInTheDocument();
   });

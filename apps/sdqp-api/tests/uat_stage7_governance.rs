@@ -1069,6 +1069,35 @@ async fn force_instance_due(database_dsn: &str, instance_id: &str) {
         .expect("update step states");
 }
 
+async fn force_instance_escalated_to_security(database_dsn: &str, instance_id: &str) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(database_dsn)
+        .await
+        .expect("postgres");
+    let row = sqlx::query("SELECT step_states_json FROM approval_instances WHERE instance_id = $1")
+        .bind(instance_id)
+        .fetch_one(&pool)
+        .await
+        .expect("instance row");
+    let mut step_states = row
+        .try_get::<SqlJson<Vec<serde_json::Value>>, _>("step_states_json")
+        .expect("step states")
+        .0;
+    step_states[0]["status"] = serde_json::Value::String("Escalated".into());
+    step_states[0]["pending_approvers"] = serde_json::json!(["user-security-a"]);
+    step_states[0]["escalation_target"] = serde_json::Value::String("user-security-a".into());
+    step_states[0]["delegated_to"] = serde_json::Value::Null;
+    step_states[0]["due_at"] =
+        serde_json::Value::String((Utc::now() + chrono::Duration::hours(1)).to_rfc3339());
+    sqlx::query("UPDATE approval_instances SET step_states_json = $2 WHERE instance_id = $1")
+        .bind(instance_id)
+        .bind(SqlJson(step_states))
+        .execute(&pool)
+        .await
+        .expect("update step states");
+}
+
 #[tokio::test]
 async fn uat_stage7_request_approval_effective_and_hr_revocation_flow() {
     if !stage7_enabled() {
@@ -1226,6 +1255,97 @@ async fn uat_stage7_request_approval_effective_and_hr_revocation_flow() {
     )
     .await;
     assert_eq!(denied_after.status(), StatusCode::FORBIDDEN);
+
+    drop_database(&database_name).await;
+}
+
+#[tokio::test]
+async fn uat_stage7_duplicate_pending_application_requeues_manager_task() {
+    if !stage7_enabled() {
+        return;
+    }
+
+    let receiver = MockReceiver::start().await;
+    let database_name = format!("sdqp_stage7_duplicate_requeue_{}", ulid::Ulid::new());
+    create_database(&database_name).await;
+
+    let settings = test_settings(&database_name, &receiver.base_url);
+    let app = build_persistent_router(settings.clone())
+        .await
+        .expect("persistent api router");
+
+    let analyst = user_tokens(app.clone(), "analyst").await;
+    let manager = user_tokens(app.clone(), "manager").await;
+    let analyst_bearer = format!("Bearer {}", analyst.access_token);
+    let manager_bearer = format!("Bearer {}", manager.access_token);
+
+    let application: serde_json::Value = decode_json(
+        json_request(
+            app.clone(),
+            Method::POST,
+            "/v1/permissions/applications",
+            Some(serde_json::json!({
+                "data_source_id": "datasource-rest",
+                "requested_fields": ["employee_id", "department"]
+            })),
+            &scoped_headers(&analyst_bearer),
+        )
+        .await,
+    )
+    .await;
+    let application_id = application["application_id"]
+        .as_str()
+        .expect("application id");
+    let instance_id = application["approval_instance_id"]
+        .as_str()
+        .expect("instance id");
+
+    force_instance_escalated_to_security(&settings.database.postgres.dsn, instance_id).await;
+    let manager_tasks_before: ApprovalTasksResponse = decode_json(
+        json_request(
+            app.clone(),
+            Method::GET,
+            "/v1/approvals/tasks",
+            None,
+            &scoped_headers(&manager_bearer),
+        )
+        .await,
+    )
+    .await;
+    assert!(manager_tasks_before.tasks.is_empty());
+
+    let duplicate: serde_json::Value = decode_json(
+        json_request(
+            app.clone(),
+            Method::POST,
+            "/v1/permissions/applications",
+            Some(serde_json::json!({
+                "data_source_id": "datasource-rest",
+                "requested_fields": ["employee_id", "department"]
+            })),
+            &scoped_headers(&analyst_bearer),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(duplicate["application_id"], application["application_id"]);
+
+    let manager_tasks_after: ApprovalTasksResponse = decode_json(
+        json_request(
+            app.clone(),
+            Method::GET,
+            "/v1/approvals/tasks",
+            None,
+            &scoped_headers(&manager_bearer),
+        )
+        .await,
+    )
+    .await;
+    assert!(manager_tasks_after.tasks.iter().any(|task| {
+        task.application_id == application_id
+            && task.instance_id == instance_id
+            && task.pending_approvers == vec!["user-manager-a".to_string()]
+    }));
 
     drop_database(&database_name).await;
 }

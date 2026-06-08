@@ -32,6 +32,15 @@ function buildProps(): ConsoleContentCompositionProps {
     securityNoticeBannerProps: {} as ComponentProps<typeof SecurityNoticeBanner>,
     mfaChallengePanelProps: {} as ComponentProps<typeof MfaChallengePanel>,
     showWorkspace: true,
+    workspaceVisibility: {
+      canManageProjects: true,
+      showPermissionsPanel: true,
+      showSecurityPanel: true,
+      showApprovalQueuePanel: true,
+      showQueryWorkbenchPanel: true,
+      showUebaAuditPanel: true,
+      showAnalysisWorkspace: true
+    },
     projectControlPanelProps: {} as ConsoleContentCompositionProps["projectControlPanelProps"],
     permissionsPanelProps: {} as ConsoleContentCompositionProps["permissionsPanelProps"],
     securityPanelProps: {} as ConsoleContentCompositionProps["securityPanelProps"],
