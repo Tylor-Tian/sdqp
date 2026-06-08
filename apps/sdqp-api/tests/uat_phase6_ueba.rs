@@ -101,6 +101,7 @@ fn mfa_proof_for_login(
             challenge_ttl_secs: security.mfa_challenge_ttl_secs,
             require_user_verification: security.webauthn_require_user_verification,
         },
+        dev_accept_static_code: security.mfa_allow_dev_bypass,
     });
     let user_id = match username {
         "sysadmin" => "user-sysadmin",

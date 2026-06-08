@@ -153,6 +153,15 @@ async fn run_ueba_stream_tick(state: Arc<ApiState>) -> Result<(), String> {
 }
 
 async fn ensure_topic(client: &rskafka::client::Client, topic: &str) {
+    // Skip creation when the topic already exists. Calling create_topic on an
+    // existing topic makes the broker return TopicAlreadyExists, which rskafka
+    // logs at ERROR on every startup and looks alarming even though it is
+    // harmless. Checking first keeps the logs quiet in steady state.
+    if let Ok(topics) = client.list_topics().await
+        && topics.iter().any(|existing| existing.name == topic)
+    {
+        return;
+    }
     if let Ok(controller) = client.controller_client() {
         let _ = controller.create_topic(topic, 1, 1, 5_000).await;
     }

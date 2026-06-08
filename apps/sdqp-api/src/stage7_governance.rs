@@ -5610,6 +5610,13 @@ async fn load_org_directory(
 
     let mut directory = OrgDirectory::default();
     for row in rows {
+        // `availability` is a nullable column (and may be empty on rows that
+        // predate the approver-routing migration), so decode it as optional and
+        // fall back to the default label instead of erroring on NULL/empty.
+        let availability_label = row
+            .try_get::<Option<String>, _>("availability")?
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "available".to_string());
         directory.sync_snapshot(
             parse_sync_source(&row.try_get::<String, _>("source")?)?,
             vec![OrgUser {
@@ -5618,9 +5625,7 @@ async fn load_org_directory(
                 manager_id: row.try_get("manager_id")?,
                 status: parse_employment_status(&row.try_get::<String, _>("status")?)?,
                 approver_profile: Some(ApproverProfile {
-                    availability: parse_approver_availability(
-                        &row.try_get::<String, _>("availability")?,
-                    )?,
+                    availability: parse_approver_availability(&availability_label)?,
                     delegate_user_id: row.try_get("delegate_user_id")?,
                 }),
             }],

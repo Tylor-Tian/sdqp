@@ -268,6 +268,12 @@ export async function hydrateWorkspaceSession({
           code: mfaCode
         }
   );
+  // Attach the freshly issued session to the client *before* any authenticated
+  // request. getProjects() below is tenant-scoped and needs the Authorization
+  // header; without this the request is sent unauthenticated and the API
+  // rejects it with 401 "missing bearer token", surfacing as a false
+  // "Session expired" right after a successful MFA.
+  client.setSession(tokens);
   const projectResponse = await client.getProjects();
   const nextProjectId = projectResponse.projects[0]?.project_id ?? "";
   applySession(tokens, nextProjectId);

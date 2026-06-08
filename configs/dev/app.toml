@@ -2,3 +2,28 @@ environment = "dev"
 
 [frontend]
 title = "SDQP Dev"
+
+# Local host-run developer profile (loaded by default when SDQP_ENVIRONMENT is
+# unset). The API/worker run on the host while infrastructure runs in Docker via
+# docker-compose.infra.yml, which publishes the service ports with a "1" offset
+# to avoid clashing with anything already listening on the standard ports.
+# These overrides point the host-run binaries at those published ports so a
+# fresh `cargo run -p sdqp-api` connects without any manual edits.
+[database.postgres]
+dsn = "postgres://sdqp:sdqp@127.0.0.1:15432/sdqp"
+
+[database.clickhouse]
+http_url = "http://127.0.0.1:18123"
+native_url = "tcp://127.0.0.1:19000"
+
+[object_store]
+endpoint = "http://127.0.0.1:19002"
+
+[kafka]
+brokers = ["127.0.0.1:19092"]
+
+# Dev-only: let the bundled frontend persona buttons (which submit the static
+# demo code "000000") complete MFA without computing a real TOTP. Never enable
+# this in a non-dev profile — prod still requires real TOTP/WebAuthn.
+[security]
+mfa_allow_dev_bypass = true

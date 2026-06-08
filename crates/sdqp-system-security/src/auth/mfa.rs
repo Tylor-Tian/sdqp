@@ -72,6 +72,11 @@ pub struct MfaProviderConfig {
     pub challenge_ttl_secs: i64,
     pub totp: TotpProviderConfig,
     pub webauthn: WebAuthnProviderConfig,
+    /// Dev-only: when true, `verify_challenge` also accepts the static demo
+    /// codes (e.g. "000000") so local frontend persona logins work without a
+    /// real TOTP. Defaults to false and must stay false outside dev profiles.
+    #[serde(default)]
+    pub dev_accept_static_code: bool,
 }
 
 impl Default for MfaProviderConfig {
@@ -81,6 +86,7 @@ impl Default for MfaProviderConfig {
             challenge_ttl_secs: 300,
             totp: TotpProviderConfig::default(),
             webauthn: WebAuthnProviderConfig::default(),
+            dev_accept_static_code: false,
         }
     }
 }
@@ -312,6 +318,17 @@ impl MfaProviderRegistry {
         }
         if registration.method() != challenge.method {
             return Err(MfaError::RegistrationMismatch);
+        }
+
+        // Dev-only shortcut: accept the static demo code so the bundled frontend
+        // persona buttons (which submit "000000") can log in locally without
+        // computing a real TOTP. Expiry and method checks above still apply, and
+        // this is gated behind config that is false in every non-dev profile.
+        if self.config.dev_accept_static_code
+            && let Some(code) = verification.code.as_deref()
+            && dev_static_code_matches(code, &challenge.method)
+        {
+            return Ok(());
         }
 
         match registration {
@@ -560,6 +577,15 @@ struct WebAuthnClientData {
     origin: String,
 }
 
+fn dev_static_code_matches(code: &str, method: &MfaMethod) -> bool {
+    let expected = match method {
+        MfaMethod::Totp => "000000",
+        MfaMethod::WebAuthn => "webauthn-ok",
+        MfaMethod::Biometric => "biometric-ok",
+    };
+    code == expected || code == "000000"
+}
+
 fn generate_totp_code(secret: &[u8], timestamp: i64, config: &TotpProviderConfig) -> String {
     let counter = (timestamp.max(0) as u64) / config.period_secs;
     let counter_bytes = counter.to_be_bytes();
@@ -637,6 +663,48 @@ mod tests {
                 },
             )
             .expect("totp verification");
+    }
+
+    #[test]
+    fn dev_bypass_accepts_static_code_only_when_enabled() {
+        let registration = MfaProviderRegistry::new(MfaProviderConfig::default())
+            .bootstrap_registration("tenant-a", "user-a", "analyst", &MfaMethod::Totp);
+
+        // Disabled (production default): the static demo code is rejected.
+        let strict = MfaProviderRegistry::new(MfaProviderConfig::default());
+        let challenge = strict
+            .begin_challenge(&registration, Some("login".into()))
+            .expect("challenge");
+        assert!(
+            strict
+                .verify_challenge(
+                    &registration,
+                    &challenge,
+                    &MfaVerification {
+                        code: Some("000000".into()),
+                        webauthn_assertion: None,
+                    },
+                )
+                .is_err()
+        );
+
+        // Enabled (dev profile): the static demo code is accepted.
+        let dev = MfaProviderRegistry::new(MfaProviderConfig {
+            dev_accept_static_code: true,
+            ..MfaProviderConfig::default()
+        });
+        let challenge = dev
+            .begin_challenge(&registration, Some("login".into()))
+            .expect("challenge");
+        dev.verify_challenge(
+            &registration,
+            &challenge,
+            &MfaVerification {
+                code: Some("000000".into()),
+                webauthn_assertion: None,
+            },
+        )
+        .expect("dev bypass accepts static code");
     }
 
     #[test]

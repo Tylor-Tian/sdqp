@@ -314,6 +314,12 @@ pub struct SecuritySettings {
     pub webauthn_timeout_ms: u64,
     #[serde(default = "default_webauthn_require_user_verification")]
     pub webauthn_require_user_verification: bool,
+    /// Dev-only convenience: when true, MFA verification also accepts the static
+    /// demo codes (e.g. "000000") used by the bundled frontend persona buttons,
+    /// so a fresh local clone can log in without computing a real TOTP. Must stay
+    /// false in any non-dev profile.
+    #[serde(default)]
+    pub mfa_allow_dev_bypass: bool,
     #[serde(default)]
     pub integration_api_keys: Vec<SecurityApiKeySettings>,
     #[serde(default)]
@@ -341,6 +347,7 @@ impl Default for SecuritySettings {
             webauthn_origin: default_webauthn_origin(),
             webauthn_timeout_ms: default_webauthn_timeout_ms(),
             webauthn_require_user_verification: default_webauthn_require_user_verification(),
+            mfa_allow_dev_bypass: false,
             integration_api_keys: Vec::new(),
             integration_ip_allowlist: Vec::new(),
             integration_mtls_subjects: Vec::new(),
@@ -1581,6 +1588,7 @@ impl AppSettings {
                 webauthn_origin: default_webauthn_origin(),
                 webauthn_timeout_ms: default_webauthn_timeout_ms(),
                 webauthn_require_user_verification: default_webauthn_require_user_verification(),
+                mfa_allow_dev_bypass: true,
                 integration_api_keys: vec![SecurityApiKeySettings {
                     key_id: "integration-dev".into(),
                     secret: "integration-dev-key".into(),
@@ -1603,7 +1611,7 @@ impl AppSettings {
             classification: ClassificationSettings::default(),
             ueba: UebaSettings::default(),
             observability: ObservabilitySettings {
-                log_filter: "info,sdqp_api=info,sdqp_worker=info".into(),
+                log_filter: "info,sdqp_api=info,sdqp_worker=info,rskafka=warn".into(),
                 metrics_path: "/metrics".into(),
                 request_id_header: "x-request-id".into(),
                 span_id_header: "x-sdqp-span-id".into(),
@@ -2624,6 +2632,11 @@ impl AppSettings {
             env,
             "SDQP_SECURITY_WEBAUTHN_REQUIRE_UV",
             &mut self.security.webauthn_require_user_verification,
+        );
+        apply_bool_override(
+            env,
+            "SDQP_SECURITY_MFA_ALLOW_DEV_BYPASS",
+            &mut self.security.mfa_allow_dev_bypass,
         );
         if let Some(allowlist) = env.get("SDQP_SECURITY_INTEGRATION_IP_ALLOWLIST") {
             self.security.integration_ip_allowlist = split_csv(allowlist);
