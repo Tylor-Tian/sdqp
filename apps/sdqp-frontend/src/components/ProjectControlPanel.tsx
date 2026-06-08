@@ -2,6 +2,7 @@ import type { ProjectsResponse } from "../api";
 
 export function ProjectControlPanel({
   isHydrating,
+  canManageProjects,
   projectId,
   projects,
   projectStateMessage,
@@ -9,6 +10,7 @@ export function ProjectControlPanel({
   onFreezeProject
 }: {
   isHydrating: boolean;
+  canManageProjects: boolean;
   projectId: string;
   projects: ProjectsResponse["projects"];
   projectStateMessage: string;
@@ -38,14 +40,16 @@ export function ProjectControlPanel({
               >
                 Switch Project
               </button>
-              <button
-                className="button button--ghost"
-                type="button"
-                disabled={isHydrating}
-                onClick={() => onFreezeProject(project.project_id)}
-              >
-                Freeze Project
-              </button>
+              {canManageProjects ? (
+                <button
+                  className="button button--ghost"
+                  type="button"
+                  disabled={isHydrating}
+                  onClick={() => onFreezeProject(project.project_id)}
+                >
+                  Freeze Project
+                </button>
+              ) : null}
             </div>
           </article>
         ))}

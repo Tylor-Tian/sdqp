@@ -9,6 +9,7 @@ export function UebaAuditPanel({
   auditActionOptions,
   auditLimit,
   auditLimitOptions,
+  auditMessage,
   auditView,
   onAuditActionChange,
   onAuditLimitChange,
@@ -24,6 +25,7 @@ export function UebaAuditPanel({
   }>;
   auditLimit: number;
   auditLimitOptions: number[];
+  auditMessage: string;
   auditView: AuditViewSummary | null;
   onAuditActionChange: (value: string) => void;
   onAuditLimitChange: (value: number) => void;
@@ -84,6 +86,12 @@ export function UebaAuditPanel({
       >
         Load Audit View
       </button>
+      {auditMessage ? (
+        <article className="listCard" role="status">
+          <strong>Audit Access</strong>
+          <p>{auditMessage}</p>
+        </article>
+      ) : null}
       {auditView ? (
         <>
           <div className="sessionSummary">

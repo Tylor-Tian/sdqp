@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use sdqp_approval_engine::{
     ApprovalEngine, ApprovalFlowDefinition, ApprovalInstance, ApprovalRequest, ApprovalRouteTrace,
     ApprovalStatus, Notification, NotificationAction, NotificationCallback, NotificationKind,
-    NotificationSink, StepState,
+    NotificationSink, StepState, StepStatus,
 };
 use sdqp_audit::{ActionResult, ActionType, ActorInfo, AuditContextFields, TargetRef};
 use sdqp_config::settings::{
@@ -449,6 +449,20 @@ pub(crate) async fn submit_persistent_permission_application(
             )
         })?
     {
+        let flow = load_approval_flow(persistence, project_id)
+            .await
+            .map_err(|_| {
+                PermissionApplicationSubmissionError::Internal("failed to load approval flow")
+            })?;
+        let existing = refresh_pending_application_approval_route(
+            &state,
+            persistence,
+            &existing,
+            &directory,
+            &flow,
+            Utc::now(),
+        )
+        .await?;
         state
             .permissions
             .lock()
@@ -512,6 +526,108 @@ pub(crate) async fn submit_persistent_permission_application(
         .restore_application(application.clone());
 
     Ok(application)
+}
+
+async fn refresh_pending_application_approval_route(
+    state: &ApiState,
+    persistence: &ApiPersistence,
+    application: &PermissionApplication,
+    directory: &OrgDirectory,
+    flow: &ApprovalFlowDefinition,
+    now: DateTime<Utc>,
+) -> Result<PermissionApplication, PermissionApplicationSubmissionError> {
+    let Some(instance_id) = application.approval_instance_id.as_deref() else {
+        return Ok(application.clone());
+    };
+    let Some(bundle) = load_approval_bundle(persistence, instance_id)
+        .await
+        .map_err(|_| {
+            PermissionApplicationSubmissionError::Internal(
+                "failed to load pending approval workflow",
+            )
+        })?
+    else {
+        return Ok(application.clone());
+    };
+
+    let request = ApprovalRequest {
+        request_id: application.application_id.clone(),
+        applicant_user_id: application.applicant_user_id.clone(),
+        project_id: application.project_id.clone(),
+        data_source_id: application.data_source_id.clone(),
+    };
+    let mut notifier = QueueingNotificationSink::default();
+    let approver_policy = approver_resolution_policy_from_state(state);
+    let mut restarted = ApprovalEngine::start_instance_with_policy(
+        flow,
+        &request,
+        directory,
+        &approver_policy,
+        now,
+        &mut notifier,
+    )
+    .map_err(|_| {
+        PermissionApplicationSubmissionError::Internal("failed to start approval workflow")
+    })?;
+
+    if !pending_approval_route_needs_refresh(&bundle.instance, &restarted, now) {
+        return Ok(application.clone());
+    }
+
+    restarted.instance_id = bundle.instance.instance_id.clone();
+    restarted.audit_log = bundle.instance.audit_log.clone();
+    restarted.audit_log.push(format!(
+        "approval-requeued:{}:duplicate-submit",
+        application.application_id
+    ));
+    for notification in &mut notifier.notifications {
+        if let Some(callback) = notification.callback.as_mut() {
+            callback.instance_id = restarted.instance_id.clone();
+        }
+    }
+
+    save_approval_instance(persistence, application, flow, &request, &restarted)
+        .await
+        .map_err(|_| {
+            PermissionApplicationSubmissionError::Internal("failed to persist approval instance")
+        })?;
+    queue_notifications(
+        persistence,
+        Some(&restarted.instance_id),
+        &notifier.notifications,
+    )
+    .await
+    .map_err(|_| {
+        PermissionApplicationSubmissionError::Internal("failed to queue approval notifications")
+    })?;
+
+    Ok(application.clone())
+}
+
+fn pending_approval_route_needs_refresh(
+    current: &ApprovalInstance,
+    restarted: &ApprovalInstance,
+    now: DateTime<Utc>,
+) -> bool {
+    if current.status != ApprovalStatus::Pending {
+        return true;
+    }
+    let Some(current_step) = current.step_states.get(current.current_step_index) else {
+        return true;
+    };
+    let Some(restarted_step) = restarted.step_states.get(restarted.current_step_index) else {
+        return false;
+    };
+    let has_current_approver = restarted_step.pending_approvers.iter().any(|approver| {
+        current_step
+            .pending_approvers
+            .iter()
+            .any(|current| current == approver)
+    });
+
+    current_step.status != StepStatus::Pending
+        || current_step.due_at <= now
+        || !has_current_approver
 }
 
 pub(crate) fn spawn_governance_runtime(state: Arc<ApiState>) {

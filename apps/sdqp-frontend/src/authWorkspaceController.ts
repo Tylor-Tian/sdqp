@@ -115,6 +115,7 @@ export type HydrateWorkspaceSessionOptions = {
   setBaselines: Dispatch<SetStateAction<UebaBaselines | null>>;
   refreshAnalysisTemplates: () => Promise<unknown>;
   clearChallenge: () => void;
+  preferCodeProof?: boolean;
 };
 
 export function applySessionState(
@@ -255,11 +256,12 @@ export async function hydrateWorkspaceSession({
   setAlerts,
   setBaselines,
   refreshAnalysisTemplates,
-  clearChallenge
+  clearChallenge,
+  preferCodeProof = false
 }: HydrateWorkspaceSessionOptions) {
   const webauthnRequest = challenge?.details?.webauthnRequest ?? null;
   const tokens = await client.verifyMfa(
-    webauthnRequest
+    webauthnRequest && !preferCodeProof
       ? {
           pendingSessionId,
           webauthnAssertion: await createWebAuthnAssertion(client, webauthnRequest)

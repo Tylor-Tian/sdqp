@@ -86,6 +86,8 @@ async fn uat_evidence_package_can_be_built_and_verified_offline() {
                 snapshot_id: Some("snapshot-phase5".into()),
             },
             audit_events: audit_events.clone(),
+            audit_chain_events: audit_events.clone(),
+            audit_chain_anchor: None,
             export_body: "judicial export payload".into(),
         })
         .await

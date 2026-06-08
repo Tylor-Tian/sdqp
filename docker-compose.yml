@@ -57,6 +57,7 @@ services:
       SDQP_ENVIRONMENT: local-docker
       SDQP_API_HOST: 0.0.0.0
       SDQP_API_PORT: 8080
+      SDQP_SECURITY_MFA_ALLOW_DEV_BYPASS: "true"
       SDQP_HIVE_CONNECTION_URI: jdbc:hive2://hive-server:10000/default
       SDQP_HIVE_PROVIDER: beeline
       SDQP_HIVE_COMMAND: beeline

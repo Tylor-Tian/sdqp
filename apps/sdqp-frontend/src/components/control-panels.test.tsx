@@ -125,6 +125,7 @@ describe("control panels", () => {
     render(
       <ProjectControlPanel
         isHydrating={false}
+        canManageProjects
         projectId="project-alpha"
         projects={projects}
         projectStateMessage="frozen"
@@ -139,6 +140,23 @@ describe("control panels", () => {
     expect(onSwitchProject).toHaveBeenCalledWith("project-alpha");
     expect(onFreezeProject).toHaveBeenCalledWith("project-alpha");
     expect(screen.getByText("frozen")).toBeInTheDocument();
+  });
+
+  it("hides project freeze actions when the persona cannot manage projects", () => {
+    render(
+      <ProjectControlPanel
+        isHydrating={false}
+        canManageProjects={false}
+        projectId="project-alpha"
+        projects={projects}
+        projectStateMessage=""
+        onSwitchProject={vi.fn()}
+        onFreezeProject={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole("button", { name: "Switch Project" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Freeze Project" })).not.toBeInTheDocument();
   });
 
   it("routes permission actions through the extracted permissions panel", () => {
@@ -164,6 +182,8 @@ describe("control panels", () => {
     const onEvaluateDevicePosture = vi.fn();
     const onCompleteStepUp = vi.fn();
     const onLoadApprovalQueue = vi.fn();
+    const onApproveApproval = vi.fn();
+    const onRejectApproval = vi.fn();
     const onDelegateApproval = vi.fn();
 
     render(
@@ -179,6 +199,8 @@ describe("control panels", () => {
           approvalTasks={approvalTasks}
           approvalMessage="Executed delegate -> delegated"
           onLoadApprovalQueue={onLoadApprovalQueue}
+          onApproveApproval={onApproveApproval}
+          onRejectApproval={onRejectApproval}
           onDelegateApproval={onDelegateApproval}
         />
       </>
@@ -187,11 +209,15 @@ describe("control panels", () => {
     fireEvent.click(screen.getByRole("button", { name: "Evaluate Device Posture" }));
     fireEvent.click(screen.getByRole("button", { name: "Complete Step-Up" }));
     fireEvent.click(screen.getByRole("button", { name: "Load Approval Queue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     fireEvent.click(screen.getByRole("button", { name: "Delegate" }));
 
     expect(onEvaluateDevicePosture).toHaveBeenCalledTimes(1);
     expect(onCompleteStepUp).toHaveBeenCalledTimes(1);
     expect(onLoadApprovalQueue).toHaveBeenCalledTimes(1);
+    expect(onApproveApproval).toHaveBeenCalledWith("approval-a");
+    expect(onRejectApproval).toHaveBeenCalledWith("approval-a");
     expect(onDelegateApproval).toHaveBeenCalledWith("approval-a");
     expect(screen.getByText("Step-Up Required")).toBeInTheDocument();
     expect(screen.getByText("Executed delegate -> delegated")).toBeInTheDocument();

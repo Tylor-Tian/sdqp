@@ -26,10 +26,12 @@ fn uat_profile_loader_supports_local_docker_and_prod_sim_profiles() {
     assert_eq!(docker.environment, Environment::LocalDocker);
     assert_eq!(docker.api.host, "0.0.0.0");
     assert_eq!(docker.frontend.api_base_url, "");
+    assert!(docker.security.mfa_allow_dev_bypass);
 
     let prod_sim = AppSettings::from_profile_files(&config_root, Environment::ProdSim, None)
         .expect("prod sim settings");
     assert_eq!(prod_sim.environment, Environment::ProdSim);
     assert_eq!(prod_sim.api.port, 38080);
     assert_eq!(prod_sim.worker.port, 38081);
+    assert!(!prod_sim.security.mfa_allow_dev_bypass);
 }

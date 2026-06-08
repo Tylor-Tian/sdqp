@@ -65,7 +65,7 @@ pub async fn audit_search_handler(
     Extension(request_context): Extension<RequestContext>,
     Extension(session): Extension<AuthenticatedSession>,
 ) -> Response {
-    if !session.roles.iter().any(|role| role == &Role::SystemAdmin) {
+    if !can_search_audit(&session.roles) {
         phase2::append_phase2_audit(
             &state,
             &session,
@@ -73,11 +73,11 @@ pub async fn audit_search_handler(
             ActionType::View,
             ActionResult::Denied,
             "audit/events/search",
-            "system admin role required for audit search",
+            "auditor role required for audit search",
             None,
         )
         .await;
-        return json_error(StatusCode::FORBIDDEN, "system admin role required");
+        return json_error(StatusCode::FORBIDDEN, "auditor role required");
     }
 
     let filters = match normalize_search_request(params) {
@@ -139,6 +139,12 @@ pub async fn audit_search_handler(
         total_matches,
     })
     .into_response()
+}
+
+fn can_search_audit(roles: &[Role]) -> bool {
+    roles
+        .iter()
+        .any(|role| matches!(role, Role::SystemAdmin | Role::Auditor))
 }
 
 fn normalize_search_request(
@@ -242,11 +248,12 @@ mod tests {
     use sdqp_core::{ProjectId, TenantId, UserId};
 
     use super::{
-        AuditEventResponse, AuditSearchRequest, NormalizedAuditSearchRequest,
+        AuditEventResponse, AuditSearchRequest, NormalizedAuditSearchRequest, can_search_audit,
         event_matches_filters, normalize_search_request,
     };
     use sdqp_audit::{ActionResult, ActionType, AuditEvent, AuditTrail};
     use sdqp_core::RequestContext;
+    use sdqp_system_security::Role;
 
     fn request_context() -> RequestContext {
         RequestContext::new(
@@ -361,5 +368,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["requested_fields", "task_id"]
         );
+    }
+
+    #[test]
+    fn audit_search_allows_auditor_and_system_admin_roles() {
+        assert!(can_search_audit(&[Role::Auditor]));
+        assert!(can_search_audit(&[Role::SystemAdmin]));
+        assert!(!can_search_audit(&[Role::Analyst]));
     }
 }

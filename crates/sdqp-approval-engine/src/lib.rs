@@ -594,6 +594,18 @@ impl ApprovalEngine {
         if now < step_state.due_at {
             return Ok(());
         }
+        if step_state.status == StepStatus::Escalated {
+            step_state.status = StepStatus::Rejected;
+            instance.status = ApprovalStatus::Rejected;
+            instance
+                .audit_log
+                .push(format!("approval-timeout-rejected:{}", step_state.step_id));
+            notifier.push_notification(Notification::request_rejected(
+                request.applicant_user_id.clone(),
+                request.request_id.as_str(),
+            ));
+            return Ok(());
+        }
 
         let route = if let Some(selector) = &step_definition.escalation {
             let candidate = resolve_selector_candidate(selector, request, directory)
@@ -971,6 +983,63 @@ mod tests {
         assert_eq!(
             instance.step_states[0].escalation_target.as_deref(),
             Some("approver-b")
+        );
+    }
+
+    #[test]
+    fn escalated_step_timeout_rejects_instead_of_reescalating() {
+        let flow = ApprovalFlowDefinition {
+            flow_id: "flow-a".into(),
+            version: 1,
+            steps: vec![ApprovalStepDefinition {
+                step_id: "step-1".into(),
+                mode: ApprovalMode::Serial,
+                approvers: vec![ApproverSelector::Manager],
+                timeout_minutes: 1,
+                escalation: Some(ApproverSelector::User("approver-b".into())),
+            }],
+        };
+        let mut notifier = MockNotificationSink::default();
+        let mut instance = ApprovalEngine::start_instance(
+            &flow,
+            &request(),
+            &directory(),
+            Utc::now(),
+            &mut notifier,
+        )
+        .expect("instance");
+
+        ApprovalEngine::tick_timeouts(
+            &mut instance,
+            &flow,
+            &request(),
+            &directory(),
+            Utc::now() + Duration::minutes(2),
+            &mut notifier,
+        )
+        .expect("first timeout");
+        let audit_count_after_escalation = instance.audit_log.len();
+
+        ApprovalEngine::tick_timeouts(
+            &mut instance,
+            &flow,
+            &request(),
+            &directory(),
+            Utc::now() + Duration::minutes(4),
+            &mut notifier,
+        )
+        .expect("second timeout");
+
+        assert_eq!(instance.status, ApprovalStatus::Rejected);
+        assert_eq!(instance.step_states[0].status, StepStatus::Rejected);
+        assert_eq!(instance.audit_log.len(), audit_count_after_escalation + 1);
+        assert!(
+            instance
+                .audit_log
+                .iter()
+                .filter(|entry| entry.starts_with("approval-escalated:step-1:approver-b"))
+                .count()
+                == 1
         );
     }
 

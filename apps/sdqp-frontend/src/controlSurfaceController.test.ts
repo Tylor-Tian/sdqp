@@ -8,6 +8,7 @@ import {
   loadApprovalQueueCommand,
   refreshSessionCommand,
   startLoginCommand,
+  submitApprovalActionCommand,
   submitPermissionRequestCommand,
   switchProjectCommand
 } from "./controlSurfaceController";
@@ -211,6 +212,12 @@ describe("controlSurfaceController", () => {
       action: "step_up",
       challenge: null
     });
+    expect(client.reportDevicePosture).toHaveBeenCalledWith({
+      refreshToken: "refresh-a",
+      profile: "legacy",
+      ipDrift: false,
+      queryBurst: 0
+    });
     expect(stepUpResult.securityNotice?.title).toBe("Step-up required");
     expect(stepUpResult.statusMessage).toBe("Device posture escalated to step-up.");
     expect(allowResult).toEqual({
@@ -252,6 +259,49 @@ describe("controlSurfaceController", () => {
     });
     expect(approvalTasks[0]?.instance_id).toBe("approval-a");
     expect(delegateResult.approvalMessage).toBe("Executed delegate -> delegated");
+    expect(client.submitApprovalAction).toHaveBeenCalledWith({
+      instanceId: "approval-a",
+      action: "delegate",
+      delegateTo: "delegate"
+    });
+  });
+
+  it("submits approve and reject approval actions without delegation targets", async () => {
+    const client = createClient({
+      submitApprovalAction: vi.fn().mockResolvedValueOnce({
+        instance_id: "approval-a",
+        status: "approved",
+        application_status: "approved"
+      }).mockResolvedValueOnce({
+        instance_id: "approval-b",
+        status: "rejected",
+        application_status: "rejected"
+      })
+    });
+
+    const approveResult = await submitApprovalActionCommand({
+      client,
+      instanceId: "approval-a",
+      action: "approve"
+    });
+    const rejectResult = await submitApprovalActionCommand({
+      client,
+      instanceId: "approval-b",
+      action: "reject"
+    });
+
+    expect(client.submitApprovalAction).toHaveBeenNthCalledWith(1, {
+      instanceId: "approval-a",
+      action: "approve",
+      delegateTo: undefined
+    });
+    expect(client.submitApprovalAction).toHaveBeenNthCalledWith(2, {
+      instanceId: "approval-b",
+      action: "reject",
+      delegateTo: undefined
+    });
+    expect(approveResult.approvalMessage).toBe("Executed approve -> approved");
+    expect(rejectResult.approvalMessage).toBe("Executed reject -> rejected");
   });
 
   it("completes step-up with a browser webauthn assertion when the challenge requires it", async () => {
@@ -300,6 +350,39 @@ describe("controlSurfaceController", () => {
         authenticatorData: "auth-data",
         signature: "signature-a"
       }
+    });
+  });
+
+  it("completes local webauthn step-up with the configured static proof", async () => {
+    const client = createClient({
+      createWebAuthnAssertion: vi.fn()
+    });
+
+    await completeStepUpCommand({
+      client,
+      refreshToken: "refresh-a",
+      mfaCode: "webauthn-ok",
+      preferCodeProof: true,
+      challenge: {
+        challengeId: "challenge-a",
+        method: "webauthn",
+        reason: "continuous risk assessment requires step-up",
+        expiresAt: "2026-04-11T12:00:00Z",
+        webauthnRequest: {
+          challenge: "challenge-a",
+          rpId: "sdqp.local",
+          origin: "https://sdqp.local",
+          credentialId: "credential-a",
+          timeoutMs: 300000,
+          userVerification: "required"
+        }
+      }
+    });
+
+    expect(client.createWebAuthnAssertion).not.toHaveBeenCalled();
+    expect(client.verifyStepUp).toHaveBeenCalledWith({
+      refreshToken: "refresh-a",
+      code: "webauthn-ok"
     });
   });
 });

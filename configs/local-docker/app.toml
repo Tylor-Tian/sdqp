@@ -70,3 +70,9 @@ syslog_app_name = "sdqp-audit"
 enabled = true
 archive_after_secs = 7776000
 archive_dir = ""
+
+# Local Docker is the repository's demo/smoke profile. Keep the static
+# "000000" MFA shortcut enabled here so docker-smoke and the bundled frontend
+# personas can exercise the authenticated workflow without a real TOTP device.
+[security]
+mfa_allow_dev_bypass = true

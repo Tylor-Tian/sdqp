@@ -8,9 +8,11 @@ import { ProjectControlPanel } from "./ProjectControlPanel";
 import { QueryWorkbenchPanel } from "./QueryWorkbenchPanel";
 import { SecurityPanel } from "./SecurityPanel";
 import { UebaAuditPanel } from "./UebaAuditPanel";
+import type { WorkspaceVisibility } from "../useConsoleAppModel";
 
 export type AuthenticatedWorkspaceCompositionProps = {
   showWorkspace: boolean;
+  workspaceVisibility: WorkspaceVisibility;
   projectControlPanelProps: ComponentProps<typeof ProjectControlPanel>;
   permissionsPanelProps: ComponentProps<typeof PermissionsPanel>;
   securityPanelProps: ComponentProps<typeof SecurityPanel>;
@@ -22,6 +24,7 @@ export type AuthenticatedWorkspaceCompositionProps = {
 
 export function AuthenticatedWorkspaceComposition({
   showWorkspace,
+  workspaceVisibility,
   projectControlPanelProps,
   permissionsPanelProps,
   securityPanelProps,
@@ -39,17 +42,37 @@ export function AuthenticatedWorkspaceComposition({
   return (
     <AuthenticatedWorkspaceShell
       projectControlPanel={<ProjectControlPanel {...projectControlPanelProps} />}
-      permissionsPanel={<PermissionsPanel {...permissionsPanelProps} />}
-      securityPanel={<SecurityPanel {...securityPanelProps} />}
-      approvalQueuePanel={<ApprovalQueuePanel {...approvalQueuePanelProps} />}
-      queryWorkbenchPanel={<QueryWorkbenchPanel {...queryWorkbenchPanelProps} />}
-      uebaAuditPanel={<UebaAuditPanel {...uebaAuditPanelProps} />}
-      detailPagePanel={<DetailPagePanel {...detailPagePanelProps} />}
+      permissionsPanel={
+        workspaceVisibility.showPermissionsPanel ? (
+          <PermissionsPanel {...permissionsPanelProps} />
+        ) : null
+      }
+      securityPanel={
+        workspaceVisibility.showSecurityPanel ? <SecurityPanel {...securityPanelProps} /> : null
+      }
+      approvalQueuePanel={
+        workspaceVisibility.showApprovalQueuePanel ? (
+          <ApprovalQueuePanel {...approvalQueuePanelProps} />
+        ) : null
+      }
+      queryWorkbenchPanel={
+        workspaceVisibility.showQueryWorkbenchPanel ? (
+          <QueryWorkbenchPanel {...queryWorkbenchPanelProps} />
+        ) : null
+      }
+      uebaAuditPanel={
+        workspaceVisibility.showUebaAuditPanel ? <UebaAuditPanel {...uebaAuditPanelProps} /> : null
+      }
+      detailPagePanel={
+        workspaceVisibility.showAnalysisWorkspace ? <DetailPagePanel {...detailPagePanelProps} /> : null
+      }
       analysisWorkspaceShell={
-        <AnalysisWorkspaceShell
-          analysisTemplatesPanelProps={analysisTemplatesPanelProps}
-          evidenceExportPanelProps={evidenceExportPanelProps}
-        />
+        workspaceVisibility.showAnalysisWorkspace ? (
+          <AnalysisWorkspaceShell
+            analysisTemplatesPanelProps={analysisTemplatesPanelProps}
+            evidenceExportPanelProps={evidenceExportPanelProps}
+          />
+        ) : null
       }
     />
   );

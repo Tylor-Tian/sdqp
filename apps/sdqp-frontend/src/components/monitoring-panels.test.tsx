@@ -53,6 +53,7 @@ describe("monitoring panels", () => {
         ]}
         auditLimit={10}
         auditLimitOptions={[10, 25, 50]}
+        auditMessage=""
         auditView={{
           chainValid: true,
           totalMatches: 1,
@@ -97,5 +98,26 @@ describe("monitoring panels", () => {
     expect(screen.getByText("query / success")).toBeInTheDocument();
     expect(screen.getByText("Valid")).toBeInTheDocument();
     expect(screen.getByText("1 matches / query / limit 10")).toBeInTheDocument();
+  });
+
+  it("renders audit permission guidance when lookup is forbidden", () => {
+    render(
+      <UebaAuditPanel
+        isHydrating={false}
+        alerts={null}
+        baselines={null}
+        auditAction="query"
+        auditActionOptions={[{ value: "query", label: "Query" }]}
+        auditLimit={10}
+        auditLimitOptions={[10]}
+        auditMessage="Audit search requires Auditor role. The analyst persona cannot query audit events in this demo."
+        auditView={null}
+        onAuditActionChange={vi.fn()}
+        onAuditLimitChange={vi.fn()}
+        onLoadAuditView={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/requires Auditor role/)).toBeInTheDocument();
   });
 });
